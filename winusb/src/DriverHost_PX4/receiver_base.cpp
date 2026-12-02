@@ -289,6 +289,7 @@ ReceiverBase::StreamBuffer::StreamBuffer()
 	tsmf_tlv_buf_{},
 	tsmf_tlv_output_buf_{},
 	tsmf_tlv_size_(0),
+	tsmf_tlv_start_next_(false),
 	tsmf_tlv_output_count_(0),
 	tsmf_tlv_output_bytes_(0),
 	tsmf_input_packets_(0),
@@ -331,6 +332,7 @@ void ReceiverBase::StreamBuffer::Start() noexcept
 		tsmf_logged_header_ = false;
 		tsmf_logged_tlv_type_mismatch_ = false;
 		tsmf_tlv_size_ = 0;
+		tsmf_tlv_start_next_ = false;
 		tsmf_tlv_output_count_ = 0;
 		tsmf_tlv_output_bytes_ = 0;
 	}
@@ -384,6 +386,7 @@ void ReceiverBase::StreamBuffer::SetTsmfRelativeStream(bool enabled, std::uint8_
 	tsmf_stream_type_.fill(0xff);
 	tsmf_slot_stream_.fill(0);
 	tsmf_tlv_size_ = 0;
+	tsmf_tlv_start_next_ = false;
 	tsmf_tlv_output_count_ = 0;
 	tsmf_tlv_output_bytes_ = 0;
 	tsmf_input_packets_ = 0;
@@ -593,6 +596,7 @@ bool ReceiverBase::StreamBuffer::TsmfAppendTlv(const std::uint8_t *data, std::si
 	if (size > TSMF_TLV_MAX_SIZE - tsmf_tlv_size_) {
 		msg_warn("TSMF TLV packet exceeded 65536 bytes; discarding the incomplete packet\n");
 		tsmf_tlv_size_ = 0;
+		tsmf_tlv_start_next_ = false;
 		return false;
 	}
 	memcpy(tsmf_tlv_buf_.data() + tsmf_tlv_size_, data, size);
@@ -613,23 +617,44 @@ bool ReceiverBase::StreamBuffer::TsmfExtractTlvPacket(const std::uint8_t *packet
 
 	const bool packet_start = (packet[1] & 0x40) != 0;
 	if (!packet_start) {
+		if (tsmf_tlv_start_next_) {
+			/* 直前の開始パケットのポインタが 184 だったため、次の TLV は
+			 * このパケットのペイロード先頭から始まります。 */
+			tsmf_tlv_start_next_ = false;
+			tsmf_tlv_size_ = 0;
+			return TsmfAppendTlv(packet + 3, 185);
+		}
 		if (tsmf_tlv_size_)
 			return TsmfAppendTlv(packet + 3, 185);
 		return false;
 	}
 
+	tsmf_tlv_start_next_ = false;
 	const std::size_t tlv_start = static_cast<std::size_t>(packet[3]) + 4;
-	if (tlv_start >= 188)
+	if (tlv_start > 188) {
+		/* ポインタがペイロード外を指す場合は境界を確定できません。蓄積中の
+		 * TLV を後続データと連結すると別の TLV まで壊れるため破棄します。 */
+		tsmf_tlv_size_ = 0;
 		return false;
+	}
 	if (tsmf_tlv_size_) {
 		if (!TsmfAppendTlv(packet + 4, tlv_start - 4))
 			return false;
 		output_size = tsmf_tlv_size_;
 		memcpy(tsmf_tlv_output_buf_.data(), tsmf_tlv_buf_.data(), output_size);
 	}
+	tsmf_tlv_size_ = 0;
+	if (tlv_start == 188) {
+		/* ポインタ 184: 前の TLV の末尾がペイロード 184 バイトをちょうど
+		 * 埋め、次の TLV は次のパケットの先頭から始まります。前の TLV の
+		 * 総長が 185 の倍数 + 183 のときに実放送で発生します。このパケット
+		 * を捨てると前の TLV の末尾 184 バイトが欠け、次の TLV の先頭が
+		 * 前の TLV へ連結されて、2 つの TLV が同時に壊れます。 */
+		tsmf_tlv_start_next_ = true;
+		return true;
+	}
 	/* The current packet begins the next TLV packet.  Keep it until the
 	 * next start indication supplies its final fragment. */
-	tsmf_tlv_size_ = 0;
 	return TsmfAppendTlv(packet + tlv_start, 188 - tlv_start);
 }
 
@@ -700,6 +725,7 @@ bool ReceiverBase::StreamBuffer::Purge() noexcept
 		std::lock_guard<std::mutex> lock(tsmf_mtx_);
 		tsmf_slot_ = -1;
 		tsmf_tlv_size_ = 0;
+		tsmf_tlv_start_next_ = false;
 	}
 	return ringbuf_.Purge();
 }

@@ -92,6 +92,9 @@ public:
 		std::array<std::uint8_t, TSMF_TLV_MAX_SIZE> tsmf_tlv_buf_;
 		std::array<std::uint8_t, TSMF_TLV_MAX_SIZE> tsmf_tlv_output_buf_;
 		std::size_t tsmf_tlv_size_;
+		/* 開始パケットのポインタが 184 のとき、次のパケットの先頭から新しい
+		 * TLV が始まることを示します。 */
+		bool tsmf_tlv_start_next_;
 		std::uint64_t tsmf_tlv_output_count_;
 		std::uint64_t tsmf_tlv_output_bytes_;
 		/* TSMF diagnostics.  These counters are reset for every tune. */
