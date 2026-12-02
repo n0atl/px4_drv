@@ -62,6 +62,9 @@ struct PxMltDeviceConfig final {
 		bool experimental_isdbc;
 		/* 0: use BonDriver request; 64 or 256: override it for diagnostics. */
 		unsigned int force_isdbc_modulation;
+		/* ISDB-C チューナー設定 (0〜3、既定 0)。cxd2858er.h の
+		 * cxd2858er_set_params_c_profile() を参照してください。 */
+		unsigned int isdbc_tuner_profile;
 	} device;
 };
 

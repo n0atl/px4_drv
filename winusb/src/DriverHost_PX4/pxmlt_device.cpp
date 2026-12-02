@@ -121,6 +121,17 @@ void PxMltDevice::LoadConfig()
 			dev_warn(&dev_, "px4::PxMltDevice::LoadConfig: ForceISDBCModulation=%u is invalid; using 0.\n", value);
 	}
 
+	/* 既定の 0 は配布済み ChSet の補正値と対応する旧設定です。2 は局部発振の
+	 * ずれを直した設定で、ChSet の補正値を測り直した環境で指定します。 */
+	if (configs.Exists(L"ISDBCTunerProfile")) {
+		const auto value = px4::util::wtoui(configs.Get(L"ISDBCTunerProfile"));
+		if (value <= 3)
+			config_.device.isdbc_tuner_profile = value;
+		else
+			dev_warn(&dev_, "px4::PxMltDevice::LoadConfig: ISDBCTunerProfile=%u is invalid; using 0.\n", value);
+	}
+	dev_info(&dev_, "px4::PxMltDevice::LoadConfig: ISDBCTunerProfile=%u\n", config_.device.isdbc_tuner_profile);
+
 	if (configs.Exists(L"DiscardTsmfHeaderPackets"))
 		config_.device.discard_tsmf_header_packets = px4::util::wtob(configs.Get(L"DiscardTsmfHeaderPackets"));
 
@@ -941,7 +952,8 @@ int PxMltDevice::PxMltReceiver::SetFrequency()
 			break;
 
 		case px4::SystemType::ISDB_C:
-			ret = cxd2858er_set_params_c(&cxd2858er_, params_.freq, params_.bandwidth);
+			ret = cxd2858er_set_params_c_profile(&cxd2858er_, params_.freq, params_.bandwidth,
+				parent_.config_.device.isdbc_tuner_profile);
 			if (ret)
 				dev_err(&parent_.dev_, "px4::PxMltDevice::PxMltReceiver::SetFrequency(%u): cxd2858er_set_params_c(%u) failed. (ret: %d)\n", index_, params_.bandwidth, ret);
 

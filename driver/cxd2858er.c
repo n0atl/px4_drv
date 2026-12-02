@@ -412,11 +412,33 @@ exit:
 int cxd2858er_set_params_c(struct cxd2858er_tuner *tuner,
 			   u32 freq, u32 bandwidth)
 {
+	/*
+	 * 従来の設定 (0) は 0x62 に水晶と合わない 0x18 を書くため、局部発振が
+	 * 周波数に比例してずれます (PX-MLT5PE 実測で 539 MHz 付近 約 -650 kHz)。
+	 * 配布済みの ChSet の補正値はこのずれを前提に測られているため、既定は
+	 * 0 のまま維持し、修正済みの 2 は ChSet を測り直した環境で選択します。
+	 */
+	return cxd2858er_set_params_c_profile(tuner, freq, bandwidth, 0);
+}
+
+int cxd2858er_set_params_c_profile(struct cxd2858er_tuner *tuner,
+				   u32 freq, u32 bandwidth, unsigned int profile)
+{
 	int ret = 0;
 	u8 data[17];
+	/* ISDB-T 設定での 0x62 (基準分周) は水晶周波数に依存します */
+	const u8 t_ref = (tuner->config.xtal == 24000) ? 0x03 : 0x02;
 
-	if (bandwidth != 6)
+	if (bandwidth != 6 || profile > 3)
 		return -EINVAL;
+
+	if (profile == 1) {
+		/* ISDB-T と同じ設定一式。停止処理は ISDB-T と ISDB-C で共通です。 */
+		ret = cxd2858er_set_params_t(tuner, CXD2858ER_ISDB_T_SYSTEM, freq, bandwidth);
+		if (!ret)
+			tuner->system = CXD2858ER_ISDB_C_SYSTEM;
+		return ret;
+	}
 
 	ret = i2c_comm_master_gate_ctrl(tuner->i2c, true);
 	if (ret)
@@ -446,8 +468,8 @@ int cxd2858er_set_params_c(struct cxd2858er_tuner *tuner,
 	if (ret)
 		goto exit;
 
-	data[0] = 0x16;
-	data[1] = 0x26;
+	data[0] = (profile == 3) ? 0x10 : 0x16;
+	data[1] = (profile == 3) ? 0x20 : 0x26;
 	ret = cxd2858er_write_regs(tuner, 0x91, data, 2);
 	if (ret)
 		goto exit;
@@ -462,11 +484,18 @@ int cxd2858er_set_params_c(struct cxd2858er_tuner *tuner,
 	data[1] = 0x02;
 	data[2] = 0x1e;
 	data[3] = 0x67;
-	data[4] = 0x18;
-	data[5] = 0x1c;
-	data[6] = 0x78;
-	data[7] = 0x08;
-	data[8] = 0x1c;
+	data[4] = (profile >= 2) ? t_ref : 0x18;
+	if (profile == 3) {
+		data[5] = 0xb4;
+		data[6] = 0x78;
+		data[7] = 0x08;
+		data[8] = 0x30;
+	} else {
+		data[5] = 0x1c;
+		data[6] = 0x78;
+		data[7] = 0x08;
+		data[8] = 0x1c;
+	}
 	ret = cxd2858er_write_regs(tuner, 0x5e, data, 9);
 	if (ret)
 		goto exit;
