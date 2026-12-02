@@ -53,6 +53,17 @@ int cxd2858er_set_params_t(struct cxd2858er_tuner *tuner,
 			   u32 freq, u32 bandwidth);
 int cxd2858er_set_params_c(struct cxd2858er_tuner *tuner,
 			   u32 freq, u32 bandwidth);
+/*
+ * ISDB-C で使うチューナー設定の組み合わせを選びます。
+ *   0: 旧 ISDB-C (DVB-C 由来) 設定。0x62 が水晶と合わず局部発振がずれます。
+ *      旧設定に合わせて補正した ChSet との互換用です。
+ *   1: ISDB-T と同じ設定一式 (実験用)
+ *   2: ISDB-C 設定のうち、0x62 (基準分周) だけを ISDB-T と同じ水晶依存値へ戻す
+ *   3: 2 に加え、0x91 と 0x63-0x66 (PLL ループ設定) も ISDB-T と同じ値へ戻す (実験用)
+ * cxd2858er_set_params_c() は 0 と同じです。
+ */
+int cxd2858er_set_params_c_profile(struct cxd2858er_tuner *tuner,
+				   u32 freq, u32 bandwidth, unsigned int profile);
 int cxd2858er_set_params_s(struct cxd2858er_tuner *tuner,
 			   enum cxd2858er_system system,
 			   u32 freq, u32 symbol_rate);
