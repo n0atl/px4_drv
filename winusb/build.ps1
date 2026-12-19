@@ -65,6 +65,16 @@ foreach ($build_platform in $build_platforms) {
     if ($LASTEXITCODE -ne 0) {
         throw "Ring buffer purge test failed. platform: $build_platform"
     }
+
+    # TSMF 分割 TLV の再構成で、ポインタ 184 を含む境界でも TLV 列が欠けないことを毎回検証
+    msbuild tests/tsmf_tlv_extract_test.vcxproj /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=v143"
+    if ($LASTEXITCODE -ne 0) {
+        throw "TSMF TLV extract test build failed. platform: $build_platform"
+    }
+    & "build/$build_platform/Release-static/tsmf_tlv_extract_test.exe"
+    if ($LASTEXITCODE -ne 0) {
+        throw "TSMF TLV extract test failed. platform: $build_platform"
+    }
 }
 
 # dist/ フォルダにビルドされたファイルをコピー
