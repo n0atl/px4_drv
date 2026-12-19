@@ -27,6 +27,7 @@ enum class DeviceType : std::uint32_t {
 	ISDB2056,
 	ISDBT2071,
 	CECHZD1J,
+	SIANO,
 };
 
 class DeviceManager final {

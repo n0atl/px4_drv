@@ -85,6 +85,13 @@ foreach ($build_platform in $build_platforms) {
     if ($LASTEXITCODE -ne 0) { throw "Receiver selector test build failed. platform: $build_platform" }
     & "build/$build_platform/Release-static/torne_receiver_selector_test.exe"
     if ($LASTEXITCODE -ne 0) { throw "Receiver selector test failed. platform: $build_platform" }
+    # PX-S1UD の制御手順と応答の振り分けを、USB を使わない模擬の入出力で検証する。
+    foreach ($siano_test in @('siano_frontend_test', 'siano_session_test')) {
+        msbuild "tests/$siano_test.vcxproj" /t:"Rebuild" /p:"Configuration=Release-static;Platform=$build_platform;PlatformToolset=v143"
+        if ($LASTEXITCODE -ne 0) { throw "Siano test build failed: $siano_test ($build_platform)" }
+        & "build/$build_platform/Release-static/$siano_test.exe"
+        if ($LASTEXITCODE -ne 0) { throw "Siano test failed: $siano_test ($build_platform)" }
+    }
 }
 
 # dist/ フォルダにビルドされたファイルをコピー
@@ -254,6 +261,12 @@ Get-ChildItem dist/ -Directory -Filter 'BonDriver_*' | ForEach-Object {
 python tools/package_torne.py
 if ($LASTEXITCODE -ne 0) {
     throw 'Torne packaging failed.'
+}
+
+# PX-S1UD の配布物と、DriverHost に組み込んだ firmware のライセンス文書を配置する。
+python tools/package_siano.py
+if ($LASTEXITCODE -ne 0) {
+    throw 'PX-S1UD packaging failed.'
 }
 
 # inf ファイルをコピー

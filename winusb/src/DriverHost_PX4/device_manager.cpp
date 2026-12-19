@@ -13,6 +13,7 @@
 #include "isdb2056_device.hpp"
 #include "isdbt2071_device.hpp"
 #include "torne/experimental_device.hpp"
+#include "siano/device.hpp"
 
 namespace px4 {
 
@@ -58,6 +59,8 @@ DeviceManager::DeviceManager(const px4::DeviceDefinitionSet &device_defs, px4::R
 			type = DeviceType::ISDBT2071;
 		else if (it->first == L"CECHZD1J")
 			type = DeviceType::CECHZD1J;
+		else if (it->first == L"SIANO")
+			type = DeviceType::SIANO;
 
 		if (type == DeviceType::UNKNOWN)
 			continue;
@@ -149,6 +152,14 @@ void DeviceManager::Add(const std::wstring &path, const std::pair<DeviceType, px
 		} catch (const std::exception &ex) {
 			msg_err("px4::DeviceManager::Add(CECHZD1J): %s\n", ex.what());
 		}
+		break;
+	}
+	case px4::DeviceType::SIANO:
+	{
+		auto dev = std::make_shared<px4::siano::Device>(path, def.second, ++index_, receiver_manager_);
+		const int ret = dev->Init();
+		if (!ret) devices_.emplace(path, std::move(dev));
+		else msg_err("PX-S1UD: device initialization failed ret=%d\n", ret);
 		break;
 	}
 	case px4::DeviceType::PX4:

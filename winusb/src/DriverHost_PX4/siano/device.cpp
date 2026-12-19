@@ -9,6 +9,7 @@
 #include "../stream_overflow.hpp"
 #include "../winusb_io.hpp"
 #include "msg.h"
+#include "../resource.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -55,6 +56,21 @@ int ReadFirmwareFile(const std::filesystem::path& path,std::vector<std::uint8_t>
     if (n<=0 || n>4*1024*1024) return -EBADMSG;
     firmware.resize(static_cast<std::size_t>(n)); f.seekg(0);
     return f.read(reinterpret_cast<char*>(firmware.data()),n) ? 0 : -EIO;
+}
+// DriverHost_PX4.exe に組み込んだ地デジ用 firmware を複製する。
+// 内容は build 時に pkg/DriverHost_PX4/firmware/isdbt_rio.inp から取り込み、SHA-256 を tools/package_siano.py で固定している
+int ReadEmbeddedFirmware(std::vector<std::uint8_t>& firmware)
+{
+    const HMODULE module=GetModuleHandleW(nullptr);
+    const HRSRC resource=FindResourceW(module,MAKEINTRESOURCEW(IDR_SIANO_ISDBT_FIRMWARE),MAKEINTRESOURCEW(10));
+    if (!resource) return -ENOENT;
+    const DWORD size=SizeofResource(module,resource);
+    const HGLOBAL handle=LoadResource(module,resource);
+    const void* data=handle ? LockResource(handle) : nullptr;
+    if (!data || !size) return -EIO;
+    const auto* bytes=static_cast<const std::uint8_t*>(data);
+    firmware.assign(bytes,bytes+size);
+    return 0;
 }
 }
 // USB の転送と待機、配信のバッファー、firmware のファイルの探索を受け持ち、制御の順序は Session (session.cpp) が持つ。
@@ -144,15 +160,6 @@ protected:
         return session_.Tune(j83b ? Session::System::J83b : Session::System::Isdbt,params_.freq);
     }
     int SetStreamId() override { return 0; }
-    // J.83B は helper がブロック間の欠落の長さを推定できるまで復調を始めず、その後に等化器を収束させるため、
-    // ロックまでの時間が既定の 1 秒を超えることがある。138.75 MHz と 132.25 MHz を交互に選局した 25 回
-    // (firmware を読み込み済みの選局) では SetChannel が 141〜1,125 ms で、うち 3 回は SetFrequency の後に約 1 秒を
-    // 要し、1 秒の上限では選局に失敗した。最長の約 2 倍を上限にする。搬送波のない行は、チャンネルスキャンで
-    // この時間だけ待ってから失敗する
-    std::uint32_t IsdbCLockWaitLimit() const override
-    {
-        return params_.system==SystemType::J83B ? 2000 : ReceiverBase::IsdbCLockWaitLimit();
-    }
 private:
     struct Read {
         PendingIo io;
@@ -216,7 +223,9 @@ private:
         return ret;
     }
     void Failed(int) override {stream_buf_->StopRequest();}
-    bool AdvanceEpoch() override {return stream_buf_->AdvanceEpoch();}
+    // このツリーの配信バッファーには世代番号がないため、ほかの機種の選局と同じく破棄で前の世代の TS を捨てる。
+    // 選局前に投入した受信要求の TS は、Session の CaptureGate が世代の不一致として配信しない
+    bool AdvanceEpoch() override {return stream_buf_->Purge();}
     int ReadFirmware(FirmwareKind kind,std::vector<std::uint8_t>& firmware) override
     {
         if (kind==FirmwareKind::J83b) {
@@ -226,11 +235,16 @@ private:
             return ret;
         }
         // 配置変更後の再オープンでも、INI 指定先・EXE 直下・配布用サブフォルダーを再探索する。
+        // ファイルを置いた場合はそれを優先し、どこにもない場合は DriverHost に組み込んだ firmware を使う
         const auto path=ResolveFirmwarePath(host_directory_,firmware_);
-        const int ret=ReadFirmwareFile(path,firmware);
+        int ret=ReadFirmwareFile(path,firmware);
         if (ret==-ENOENT) {
-            for (const auto& candidate:FirmwareCandidates(host_directory_,firmware_))
-                msg_warn("PX-S1UD: firmware candidate: %ls\n",candidate.c_str());
+            ret=ReadEmbeddedFirmware(firmware);
+            if (ret) {
+                msg_err("PX-S1UD: embedded firmware read failed ret=%d\n",ret);
+                for (const auto& candidate:FirmwareCandidates(host_directory_,firmware_))
+                    msg_warn("PX-S1UD: firmware candidate: %ls\n",candidate.c_str());
+            }
         } else if (ret) {
             msg_err("PX-S1UD: firmware read failed ret=%d firmware=%ls\n",ret,path.c_str());
         }
@@ -487,8 +501,7 @@ int Device::Init()
     wcscpy_s(info.device_name,device_def_.name.c_str());info.device_guid=device_def_.guid;
     wcscpy_s(info.receiver_name,def.name.c_str());info.receiver_guid=def.guid;
     info.systems=systems;info.index=def.index;
-    // USB初期化とファームウェア探索の待機中も、他の受信機を開けるようにする。
-    if (!receiver_manager_.Register(info,receiver_.get(),GetDeviceIdentity(),true)) {receiver_.reset();return -EIO;}
+    if (!receiver_manager_.Register(info,receiver_.get())) {receiver_.reset();return -EIO;}
     return 0;
 }
 void Device::Term()

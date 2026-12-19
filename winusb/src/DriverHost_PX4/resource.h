@@ -23,3 +23,7 @@
 #else
 #define VER_FLAGS	0
 #endif
+
+// PX-S1UD の地デジ用 firmware (linux-firmware の isdbt_rio.inp、未改変)。
+// DriverHost はどの機種のフォルダーからも起動するため、配布フォルダーごとにファイルを置かずに済むよう組み込む
+#define IDR_SIANO_ISDBT_FIRMWARE	101

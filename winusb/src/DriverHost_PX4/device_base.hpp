@@ -25,6 +25,9 @@ namespace px4 {
 class DeviceBase : public CardDevice {
 public:
 	explicit DeviceBase(const std::wstring &path, const px4::DeviceDefinition &device_def, std::uintptr_t index, px4::ReceiverManager &receiver_manager);
+	// short_serial_request: シリアル番号の文字列記述子を最大 255 バイトで要求する。
+	// 512 バイトの要求に成功しつつ長さ 0 を返す機器があるため、該当機種だけが指定する
+	DeviceBase(const std::wstring &path, const px4::DeviceDefinition &device_def, std::uintptr_t index, px4::ReceiverManager &receiver_manager, bool short_serial_request);
 	virtual ~DeviceBase();
 
 	// cannot copy

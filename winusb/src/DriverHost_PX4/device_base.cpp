@@ -28,6 +28,11 @@ std::uint64_t HashDevicePath(const std::wstring &path) noexcept
 } // namespace
 
 DeviceBase::DeviceBase(const std::wstring &path, const px4::DeviceDefinition &device_def, std::uintptr_t index, px4::ReceiverManager &receiver_manager)
+	: DeviceBase(path, device_def, index, receiver_manager, false)
+{
+}
+
+DeviceBase::DeviceBase(const std::wstring &path, const px4::DeviceDefinition &device_def, std::uintptr_t index, px4::ReceiverManager &receiver_manager, bool short_serial_request)
 	: device_def_(device_def),
 	receiver_manager_(receiver_manager)
 {
@@ -74,7 +79,7 @@ DeviceBase::DeviceBase(const std::wstring &path, const px4::DeviceDefinition &de
 	}
 
 	if (usb_dev_.descriptor.iSerialNumber) {
-		const ULONG buffer_size = offsetof(USB_STRING_DESCRIPTOR, bString) +
+		const ULONG buffer_size = short_serial_request ? 255 : offsetof(USB_STRING_DESCRIPTOR, bString) +
 			(sizeof(wchar_t) * MAXIMUM_USB_STRING_LENGTH);
 		std::vector<std::uint8_t> descriptor_buffer(buffer_size);
 
