@@ -80,6 +80,11 @@ public:
 		bool tsmf_output_tlv_;
 		bool tsmf_logged_header_;
 		bool tsmf_logged_tlv_type_mismatch_;
+		/* 選局後に TSMF のフレームヘッダを一度でも解析できたか。TSMF でない搬送波を TS 番号 0 で
+		 * 選局したときにヘッダを待ち続けないよう、ヘッダを見ないまま TSMF_PASSTHROUGH_PACKETS を超えたら
+		 * 入力をそのまま出力する (tsmf_passthrough_) */
+		bool tsmf_header_seen_;
+		bool tsmf_passthrough_;
 		std::uint8_t tsmf_relative_stream_;
 		std::int32_t tsmf_slot_offset_;
 		int tsmf_slot_;
@@ -89,6 +94,9 @@ public:
 		std::array<std::uint8_t, 52> tsmf_slot_stream_;
 		/* A TLV packet can span several selected 188-byte TSMF slots. */
 		static constexpr std::size_t TSMF_TLV_MAX_SIZE = 65536;
+		/* TSMF のフレームは 53 パケット (ヘッダ 1 + スロット 52)。ヘッダが誤りで数回欠けても
+		 * TSMF でないと誤判定しないよう、8 フレーム分を待つ */
+		static constexpr std::uint64_t TSMF_PASSTHROUGH_PACKETS = 53 * 8;
 		std::array<std::uint8_t, TSMF_TLV_MAX_SIZE> tsmf_tlv_buf_;
 		std::array<std::uint8_t, TSMF_TLV_MAX_SIZE> tsmf_tlv_output_buf_;
 		std::size_t tsmf_tlv_size_;
