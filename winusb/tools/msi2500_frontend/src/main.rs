@@ -19,9 +19,10 @@
 //!   ops --frequency HZ [--system isdbt|j83b] [--gain DB]
 //!     px4-cused が送る MSi2500 の制御転送の列を出す。1 行が 1 回の制御転送 (bmRequestType 0x40) で、
 //!     「setup 要求 wValue wIndex」は取り込みの前、「stop 要求 wValue wIndex」は停止要求の後に送る (16 進数)。
-//!   serve-s1ud [--pll X]
+//!   serve-s1ud [--pll X] [--system j83b|j83c64|j83c256]
 //!     DriverHost_PX4 の PX-S1UD の実装から起動される形。標準入力で PX-S1UD の IQ のブロック (s1ud.rs) を受け、
-//!     J.83B を復調して serve と同じ形式のフレームを標準出力へ出す。標準入力の終わりで停止する。
+//!     J.83B (既定) か J.83 Annex C の 64QAM・256QAM を復調して serve と同じ形式のフレームを標準出力へ出す。
+//!     標準入力の終わりで停止する。
 //!   demod RAW_BLOCKS_FILE [TS_OUT_B]
 //!     capture の生ブロックを OFDM 復調と誤り訂正にかけ、MER、RS の訂正結果、段ごとの処理時間を出す。
 //!     TS_OUT_B を指定すると B 階層の TS を書き出す。終了コード: 0 TMCC と制御キャリヤーを確認、1 未確認、2 入力の誤り。
@@ -1054,11 +1055,20 @@ fn run_serve_s1ud(mut it: impl Iterator<Item = String>) -> i32 {
     // 起動直後の FFT の計画や長い欠落をつなぐ試行 (1 ブロックに数十 ms) を吸収する
     const CHUNK_BLOCKS: usize = 16;
     let mut pll = 1.0f32;
+    let mut j83c_levels: Option<u32> = None;
     let parsed: Result<(), String> = (|| {
         while let Some(k) = it.next() {
             let v = it.next().ok_or(format!("{k} needs a value"))?;
             match k.as_str() {
                 "--pll" => pll = v.parse().map_err(|e| format!("--pll: {e}"))?,
+                "--system" => {
+                    j83c_levels = match v.as_str() {
+                        "j83b" => None,
+                        "j83c64" => Some(8),
+                        "j83c256" => Some(16),
+                        x => return Err(format!("unknown --system {x} (j83b, j83c64 or j83c256)")),
+                    }
+                }
                 x => return Err(format!("unknown argument {x}")),
             }
         }
@@ -1077,7 +1087,7 @@ fn run_serve_s1ud(mut it: impl Iterator<Item = String>) -> i32 {
     let stop = Arc::new(AtomicBool::new(false));
     let (otx, orx) = sync_channel::<OutMsg>(256);
     let cfg = J83bLiveConfig { raw_queue: 256, symbol_queue: 512, pll_scale: pll, ts_out: Some(Box::new(ChannelWriter(otx.clone()))) };
-    let (live, raw_tx) = J83bLive::start_s1ud(cfg);
+    let (live, raw_tx) = J83bLive::start_s1ud_with(cfg, j83c_levels);
     let st = live.stats.clone();
     let rs_counts = move || {
         let f = st.lock().unwrap().fec_total();
@@ -1099,6 +1109,18 @@ fn run_serve_s1ud(mut it: impl Iterator<Item = String>) -> i32 {
             let mut chunk = Vec::with_capacity(CHUNK_BLOCKS * BLOCK_BYTES);
             let mut blk = vec![0u8; BLOCK_BYTES];
             let mut error = None;
+            // 復調の開発用に、受けたブロックをそのままファイルへ書き出す (examples の入力と同じ形式)。
+            // DriverHost の INI では指定できないため、環境変数で指定し、既存のファイルは上書きしない。
+            // 書き込みに失敗したら以降は書かず、受信そのものは続ける
+            let mut dump = std::env::var_os("MSI2500_S1UD_DUMP").and_then(|path| {
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                    Ok(f) => Some(std::io::BufWriter::with_capacity(1 << 20, f)),
+                    Err(e) => {
+                        eprintln!("[serve-s1ud] dump open failed: {e}");
+                        None
+                    }
+                }
+            });
             while !stop.load(Ordering::Relaxed) {
                 if let Err(e) = stdin.read_exact(&mut blk) {
                     // 標準入力の終わりは停止要求 (ブロックの途中で終わった端数は捨てる)
@@ -1106,6 +1128,12 @@ fn run_serve_s1ud(mut it: impl Iterator<Item = String>) -> i32 {
                         error = Some(format!("stdin read failed: {e}"));
                     }
                     break;
+                }
+                if let Some(f) = dump.as_mut() {
+                    if let Err(e) = f.write_all(&blk) {
+                        eprintln!("[serve-s1ud] dump write failed: {e}");
+                        dump = None;
+                    }
                 }
                 if !ready {
                     ready = true;
@@ -1189,7 +1217,7 @@ fn main() {
             eprintln!("       msi2500_frontend serve --path DEVICE_PATH|--index N --frequency HZ [--system isdbt|j83b] [--gain DB] [--viterbi-threads N] [--pll X]");
             eprintln!("       msi2500_frontend serve --stdin --frequency HZ [--system isdbt|j83b] [--gain DB] [--viterbi-threads N] [--pll X]");
             eprintln!("       msi2500_frontend ops --frequency HZ [--system isdbt|j83b] [--gain DB]");
-            eprintln!("       msi2500_frontend serve-s1ud [--pll X]  (PX-S1UD IQ blocks on stdin)");
+            eprintln!("       msi2500_frontend serve-s1ud [--pll X] [--system j83b|j83c64|j83c256]  (PX-S1UD IQ blocks on stdin)");
             eprintln!("       msi2500_frontend demod RAW_BLOCKS_FILE [TS_OUT_B]");
             2
         }

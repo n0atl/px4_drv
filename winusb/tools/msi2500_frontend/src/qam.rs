@@ -19,6 +19,36 @@ pub const SYMBOL_RATE: f64 = 5.6e6;
 /// 表 B.3 のロールオフ率
 pub const ROLLOFF: f64 = 0.12;
 
+/// 復調する方式。シンボルレート、ロールオフ率と、正方形の QAM の 1 軸あたりのレベル数 (64QAM は 8、256QAM は 16)。
+/// J.83 Annex C (日本のケーブルテレビの ISDB-C、トランスモジュレーション) は J.83 Annex A と同じ構成で、
+/// 6 MHz 帯域に合わせてシンボルレート 5.274 Msps、ロールオフ率 0.13 とする (ITU-T J.83 Annex C)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QamProfile {
+    pub symbol_rate: f64,
+    pub rolloff: f64,
+    pub levels: u32,
+}
+
+impl QamProfile {
+    pub const J83B: QamProfile = QamProfile { symbol_rate: SYMBOL_RATE, rolloff: ROLLOFF, levels: 16 };
+    pub const J83C_64: QamProfile = QamProfile { symbol_rate: 5.274e6, rolloff: 0.13, levels: 8 };
+    pub const J83C_256: QamProfile = QamProfile { symbol_rate: 5.274e6, rolloff: 0.13, levels: 16 };
+
+    /// 単位電力に正規化したときの I、Q のレベルの間隔。M 値の正方形 QAM の平均電力は 2 (L^2 - 1) / 3 (L はレベル数)
+    pub fn level_step(&self) -> f32 {
+        let l = self.levels as f64;
+        (2.0 / (2.0 * (l * l - 1.0) / 3.0).sqrt()) as f32
+    }
+
+    /// 256QAM を基準に決めた MER のしきい値を、この方式向けに下げる量 (dB)。
+    /// 正方形 QAM の判定の間隔は 1 軸のレベル数が半分になるごとに約 6 dB 広がるため、64QAM では 6 dB 下げる。
+    /// J.83C の 64QAM (405 MHz の CATV) は MER 15 から 18 dB で、256QAM 向けの 18 dB の再始動の条件で
+    /// 判定帰還へ入るたびに CMA からやり直していた
+    pub fn mer_margin_db(&self) -> f32 {
+        6.02 * (16.0 / self.levels as f32).log2()
+    }
+}
+
 /// 整合フィルターの片側の入力サンプル数 (±12 サンプル ≒ ±8.3 シンボル)
 const HALF: usize = 12;
 const TAPS: usize = 2 * HALF;
@@ -223,12 +253,41 @@ pub fn decision_error(z: Complex32) -> f32 {
     (z - Complex32::new(slice(z.re), slice(z.im))).norm_sqr()
 }
 
+/// 方式ごとの判定。step はレベルの間隔、half はレベル数の半分
+#[derive(Debug, Clone, Copy)]
+struct Slicer {
+    step: f32,
+    inv_step: f32,
+    half: f32,
+    max: i32,
+}
+
+impl Slicer {
+    fn new(profile: &QamProfile) -> Self {
+        let step = profile.level_step();
+        Self { step, inv_step: 1.0 / step, half: profile.levels as f32 / 2.0, max: profile.levels as i32 - 1 }
+    }
+
+    #[inline]
+    fn slice(&self, v: f32) -> f32 {
+        let k = ((v * self.inv_step + self.half) as i32).clamp(0, self.max) as f32;
+        (k - (self.half - 0.5)) * self.step
+    }
+
+    #[inline]
+    fn error(&self, z: Complex32) -> f32 {
+        (z - Complex32::new(self.slice(z.re), self.slice(z.im))).norm_sqr()
+    }
+}
+
 /// 複製は、PX-S1UD のブロック間の欠落の長さを試行して選ぶ用途 (s1ud.rs) で使う。
 /// 補間の係数表は共有し、複製の費用を状態の大きさに抑える
 #[derive(Clone)]
 pub struct QamDemod {
     fs: f64,
     pll_scale: f32,
+    profile: QamProfile,
+    slicer: Slicer,
     step0: f64,
     /// 位相 p (0..=PHASES) の係数 TAPS 個。table[p][j] = h(j - (HALF - 1) - p / PHASES)
     table: Arc<Vec<[f32; TAPS]>>,
@@ -280,20 +339,27 @@ pub struct QamDemod {
 impl QamDemod {
     /// fs は入力のサンプルレート、pll_scale は判定帰還 PLL の帯域の倍率 (1 が既定)
     pub fn new(fs: f64, pll_scale: f32) -> Self {
-        let sps_in = fs / SYMBOL_RATE;
+        Self::with_profile(fs, pll_scale, QamProfile::J83B)
+    }
+
+    /// 方式を指定して作る (J.83 Annex C など)
+    pub fn with_profile(fs: f64, pll_scale: f32, profile: QamProfile) -> Self {
+        let sps_in = fs / profile.symbol_rate;
         let mut table = vec![[0f32; TAPS]; PHASES + 1];
         for (p, row) in table.iter_mut().enumerate() {
             let frac = p as f64 / PHASES as f64;
             for (j, c) in row.iter_mut().enumerate() {
                 let d = j as f64 - (HALF as f64 - 1.0) - frac;
-                *c = rrc(d / sps_in, ROLLOFF) as f32;
+                *c = rrc(d / sps_in, profile.rolloff) as f32;
             }
         }
-        // 256QAM (単位電力) の CMA の半径 E|s|^4 / E|s|^2
+        // 単位電力の QAM の CMA の半径 E|s|^4 / E|s|^2
         let (mut m2, mut m4) = (0f64, 0f64);
-        for a in 0..16 {
-            for b in 0..16 {
-                let (x, y) = ((a as f64 - 7.5) * LEVEL_STEP as f64, (b as f64 - 7.5) * LEVEL_STEP as f64);
+        let (levels, step) = (profile.levels, profile.level_step() as f64);
+        let mid = (levels as f64 - 1.0) / 2.0;
+        for a in 0..levels {
+            for b in 0..levels {
+                let (x, y) = ((a as f64 - mid) * step, (b as f64 - mid) * step);
                 let p = x * x + y * y;
                 m2 += p;
                 m4 += p * p;
@@ -302,6 +368,8 @@ impl QamDemod {
         let mut s = Self {
             fs,
             pll_scale,
+            profile,
+            slicer: Slicer::new(&profile),
             step0: sps_in / 2.0,
             table: Arc::new(table),
             dc: Complex32::default(),
@@ -341,10 +409,20 @@ impl QamDemod {
         s
     }
 
+    /// 復調している方式
+    pub fn profile(&self) -> QamProfile {
+        self.profile
+    }
+
+    /// 復調した単位電力のシンボルと、この方式の最寄りの点との距離の 2 乗
+    pub fn decision_error(&self, z: Complex32) -> f32 {
+        self.slicer.error(z)
+    }
+
     /// 生ブロックの欠落や選局の変更の後に、すべての状態を作り直す
     pub fn reset(&mut self) {
         let restarts = self.stats.restarts;
-        *self = Self::new(self.fs, self.pll_scale);
+        *self = Self::with_profile(self.fs, self.pll_scale, self.profile);
         self.stats.restarts = restarts;
     }
 
@@ -447,7 +525,7 @@ impl QamDemod {
             });
         }
         self.stats.timing_ppm = (self.step / self.step0 - 1.0) * 1e6;
-        self.stats.carrier_hz = self.freq as f64 * SYMBOL_RATE / (2.0 * PI);
+        self.stats.carrier_hz = self.freq as f64 * self.profile.symbol_rate / (2.0 * PI);
     }
 
     #[inline]
@@ -532,7 +610,7 @@ impl QamDemod {
                 }
             }
             Some(since) => {
-                let d = Complex32::new(slice(z.re), slice(z.im));
+                let d = Complex32::new(self.slicer.slice(z.re), self.slicer.slice(z.im));
                 let e = z - d;
                 // 誤差を等化器の座標 (回転前) へ戻して更新する
                 mu_g = e * rot.conj() * DD_MU;
@@ -554,7 +632,7 @@ impl QamDemod {
                     self.err_acc = 0.0;
                     self.sig_acc = 0.0;
                     self.mer_n = 0;
-                    self.bad_windows = if mer < RESTART_MER_DB { self.bad_windows + 1 } else { 0 };
+                    self.bad_windows = if mer < RESTART_MER_DB - self.profile.mer_margin_db() { self.bad_windows + 1 } else { 0 };
                     if self.bad_windows >= RESTART_WINDOWS {
                         self.stats.restarts += 1;
                         self.restart_equalizer();
@@ -592,6 +670,14 @@ impl QamDemod {
     /// CMA の出力は位相が不定のまま搬送波の残差で回るため、推定しないと 256QAM の格子で位相を取り違え、
     /// MER が約 20 dB で止まることがあった (設計資料 2.3 節)。
     fn start_dd(&mut self, n_next: u64) {
+        // CMA が発散すると (PX-S1UD の 207 MHz の 256QAM で MER が 15 dB 前後のとき) 等化器の係数と 4 乗の列が
+        // 有限でなくなり、推定した搬送波の周波数が NaN のまま判定帰還へ入って戻らなかった。CMA からやり直す
+        let finite = |v: &Complex32| v.re.is_finite() && v.im.is_finite();
+        if !self.fourth.iter().all(finite) || !self.w_re.iter().chain(self.w_im.iter()).all(|v| v.is_finite()) {
+            self.stats.restarts += 1;
+            self.restart_equalizer();
+            return;
+        }
         let n = self.fourth.len();
         if n >= 1024 {
             let mut buf = self.fourth.clone();

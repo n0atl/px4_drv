@@ -7,6 +7,7 @@ pub mod fecstream;
 pub mod hostproto;
 pub mod j83b;
 pub mod j83b_tx;
+pub mod j83c;
 pub mod live;
 pub mod live_j83b;
 pub mod ofdm;

@@ -9,8 +9,9 @@
 
 use crate::blocks::{BlockCounter, BlockState};
 use crate::j83b::{J83bDecoder, J83bStats};
+use crate::j83c::{J83cDecoder, J83cStats};
 use crate::live::{Feeder, CHUNK_BLOCKS};
-use crate::qam::{QamDemod, QamStats};
+use crate::qam::{QamDemod, QamProfile, QamStats};
 use crate::raw384::decode_block;
 use crate::s1ud::{S1udFrontend, BLOCK_BYTES as S1UD_BLOCK_BYTES, BLOCK_SAMPLES as S1UD_BLOCK_SAMPLES};
 use num_complex::Complex32;
@@ -132,7 +133,7 @@ impl J83bLive {
         let st = stats.clone();
         let fec = std::thread::Builder::new()
             .name("j83b-fec".into())
-            .spawn(move || fec_loop(sym_rx, out, st, t0))
+            .spawn(move || fec_loop(sym_rx, out, st, t0, None))
             .expect("spawn fec thread");
         let st = stats.clone();
         let pll = cfg.pll_scale;
@@ -151,7 +152,12 @@ impl J83bLive {
 
     /// PX-S1UD の IQ (s1ud.rs のブロック 14724 バイトを並べたチャンク) を受ける処理系。
     /// 投入口はチャンクの送信側で、閉じると残りを処理して終わる (join で待つ)
-    pub fn start_s1ud(mut cfg: J83bLiveConfig) -> (J83bLive, SyncSender<Vec<u8>>) {
+    pub fn start_s1ud(cfg: J83bLiveConfig) -> (J83bLive, SyncSender<Vec<u8>>) {
+        Self::start_s1ud_with(cfg, None)
+    }
+
+    /// start_s1ud と同じだが、j83c_levels を指定すると J.83 Annex C (1 軸のレベル数、64QAM は 8、256QAM は 16) で受ける
+    pub fn start_s1ud_with(mut cfg: J83bLiveConfig, j83c_levels: Option<u32>) -> (J83bLive, SyncSender<Vec<u8>>) {
         let (raw_tx, raw_rx) = sync_channel::<Vec<u8>>(cfg.raw_queue);
         let (sym_tx, sym_rx) = sync_channel::<SymMsg>(cfg.symbol_queue);
         let stats = Arc::new(Mutex::new(J83bLiveStats { segments: 1, sample_rate: S1UD_FS, ..Default::default() }));
@@ -160,13 +166,18 @@ impl J83bLive {
         let st = stats.clone();
         let fec = std::thread::Builder::new()
             .name("j83b-fec".into())
-            .spawn(move || fec_loop(sym_rx, out, st, t0))
+            .spawn(move || fec_loop(sym_rx, out, st, t0, j83c_levels))
             .expect("spawn fec thread");
         let st = stats.clone();
         let pll = cfg.pll_scale;
+        let profile = match j83c_levels {
+            None => QamProfile::J83B,
+            Some(8) => QamProfile::J83C_64,
+            Some(_) => QamProfile::J83C_256,
+        };
         let qam = std::thread::Builder::new()
             .name("s1ud-qam".into())
-            .spawn(move || s1ud_loop(raw_rx, sym_tx, st, pll))
+            .spawn(move || s1ud_loop(raw_rx, sym_tx, st, pll, profile))
             .expect("spawn qam thread");
         (J83bLive { overflow: Arc::new(AtomicU64::new(0)), stats, threads: vec![qam, fec] }, raw_tx)
     }
@@ -273,8 +284,8 @@ fn qam_loop(rx: Receiver<Vec<u8>>, tx: SyncSender<SymMsg>, stats: Arc<Mutex<J83b
 
 /// PX-S1UD のブロックを S1udFrontend で復調する。チップやキューが落としたブロックはブロック番号から
 /// S1udFrontend が検出し、8 ブロックまではつなぎ、それより長ければ作り直す (作り直したら誤り訂正へも伝える)
-fn s1ud_loop(rx: Receiver<Vec<u8>>, tx: SyncSender<SymMsg>, stats: Arc<Mutex<J83bLiveStats>>, pll: f32) {
-    let mut front = S1udFrontend::new(S1UD_FS, pll);
+fn s1ud_loop(rx: Receiver<Vec<u8>>, tx: SyncSender<SymMsg>, stats: Arc<Mutex<J83bLiveStats>>, pll: f32, profile: QamProfile) {
+    let mut front = S1udFrontend::with_profile(S1UD_FS, pll, profile);
     let mut syms = Vec::new();
     'outer: for chunk in rx {
         for blk in chunk.chunks_exact(S1UD_BLOCK_BYTES) {
@@ -332,8 +343,52 @@ impl TsCheck {
     }
 }
 
-fn fec_loop(rx: Receiver<SymMsg>, mut out: Option<Box<dyn Write + Send>>, stats: Arc<Mutex<J83bLiveStats>>, t0: Instant) {
-    let mut dec = J83bDecoder::new();
+/// J.83B と J.83C の誤り訂正。統計は J.83C の値も J83bStats の対応する項目へ入れ、serve の報告の形を変えない
+enum Fec {
+    B(J83bDecoder),
+    C(J83cDecoder),
+}
+
+impl Fec {
+    fn new(j83c_levels: Option<u32>) -> Self {
+        match j83c_levels {
+            None => Fec::B(J83bDecoder::new()),
+            Some(l) => Fec::C(J83cDecoder::new(l)),
+        }
+    }
+    fn push(&mut self, syms: &[Complex32], ts: &mut Vec<u8>) {
+        match self {
+            Fec::B(d) => d.push(syms, ts),
+            Fec::C(d) => d.push(syms, ts),
+        }
+    }
+    fn stats(&self) -> J83bStats {
+        match self {
+            Fec::B(d) => d.stats.clone(),
+            Fec::C(d) => j83c_as_b(&d.stats),
+        }
+    }
+}
+
+fn j83c_as_b(c: &J83cStats) -> J83bStats {
+    J83bStats {
+        symbols: c.symbols,
+        acquisitions: c.acquisitions,
+        frames: c.rs_clean + c.rs_corrected + c.rs_uncorrectable,
+        frame_sync_losses: c.sync_losses,
+        rs_blocks: c.rs_clean + c.rs_corrected + c.rs_uncorrectable,
+        rs_clean: c.rs_clean,
+        rs_corrected: c.rs_corrected,
+        rs_corrected_symbols: c.rs_corrected_bytes,
+        rs_uncorrectable: c.rs_uncorrectable,
+        packets: c.packets,
+        conj: c.conj.unwrap_or(false),
+        ..Default::default()
+    }
+}
+
+fn fec_loop(rx: Receiver<SymMsg>, mut out: Option<Box<dyn Write + Send>>, stats: Arc<Mutex<J83bLiveStats>>, t0: Instant, j83c_levels: Option<u32>) {
+    let mut dec = Fec::new(j83c_levels);
     let mut check = TsCheck::default();
     let mut ts = Vec::new();
     let mut n = 0u64;
@@ -347,7 +402,7 @@ fn fec_loop(rx: Receiver<SymMsg>, mut out: Option<Box<dyn Write + Send>>, stats:
                         // serve は TS のフレームの品質 (DriverHost の信号レベル) を RS の統計から求め、BonDriver の利用側は
                         // 最初の TS の時点で信号レベルが 0 でないことを期待する。統計を TS より先に反映し、最初の TS で RS の結果が見えるようにする
                         let mut s = stats.lock().unwrap();
-                        s.fec = dec.stats.clone();
+                        s.fec = dec.stats();
                         (s.ts_packets, s.tei, s.cc_errors) = (check.packets, check.tei, check.cc_errors);
                         if s.first_ts_s.is_none() {
                             s.first_ts_s = Some(t0.elapsed().as_secs_f64());
@@ -364,7 +419,7 @@ fn fec_loop(rx: Receiver<SymMsg>, mut out: Option<Box<dyn Write + Send>>, stats:
                 n += 1;
                 if n % 16 == 0 {
                     let mut s = stats.lock().unwrap();
-                    s.fec = dec.stats.clone();
+                    s.fec = dec.stats();
                     (s.ts_packets, s.tei, s.cc_errors) = (check.packets, check.tei, check.cc_errors);
                 }
             }
@@ -372,9 +427,9 @@ fn fec_loop(rx: Receiver<SymMsg>, mut out: Option<Box<dyn Write + Send>>, stats:
                 // 区間をまたいで continuity counter を比べないよう、検査の履歴も捨てる
                 check.last_cc.clear();
                 let mut s = stats.lock().unwrap();
-                add_fec(&mut s.fec_done, &dec.stats);
+                add_fec(&mut s.fec_done, &dec.stats());
                 s.fec = J83bStats::default();
-                dec = J83bDecoder::new();
+                dec = Fec::new(j83c_levels);
             }
         }
     }
@@ -382,6 +437,6 @@ fn fec_loop(rx: Receiver<SymMsg>, mut out: Option<Box<dyn Write + Send>>, stats:
         let _ = w.flush();
     }
     let mut s = stats.lock().unwrap();
-    s.fec = dec.stats;
+    s.fec = dec.stats();
     (s.ts_packets, s.tei, s.cc_errors) = (check.packets, check.tei, check.cc_errors);
 }

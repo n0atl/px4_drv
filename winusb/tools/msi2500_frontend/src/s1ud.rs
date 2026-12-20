@@ -21,7 +21,7 @@
 //! あわせて、ゼロ IF の I と Q の利得のずれを補正する (IqBalance)。チップがブロックを落としたときは、
 //! 8 ブロックまでは落ちた時間を 0 の消失で埋め、欠落の長さを試行で決めて追従を続ける。
 
-use crate::qam::{decision_error, QamDemod, QamStats, SYMBOL_RATE};
+use crate::qam::{QamDemod, QamProfile, QamStats};
 use num_complex::{Complex32, Complex64};
 use rustfft::{Fft, FftPlanner};
 #[cfg(target_arch = "x86")]
@@ -42,9 +42,14 @@ const GAP_MIN: usize = 4;
 const GAP_MAX: usize = 7;
 /// 尤度で判定する候補と、判定できないときの長さ。判定帰還の前は 5 と 6 だけを比べ、
 /// まれな長さを尤度の誤りで選ぶことを避ける
-const LIK_MIN: usize = 5;
+const LIK_MIN: usize = 4;
 const LIK_MAX: usize = 6;
-const GAP_DEFAULT: usize = 6;
+const GAP_DEFAULT: usize = 5;
+/// 尤度に加える、欠落の長さ (GAP_MIN から) ごとの出現率の対数。PX-S1UD の 179 MHz の収録 (15555 か所) で、
+/// 単一の妨害波 (12 MHz の 15 倍) の位相の飛びから測った長さは 4 が 2.2%、5 が 86%、6 が 11.6% で、7 はなかった。
+/// J.83C (約 6 MHz を占め、±6 MHz に隣のチャンネルがある) では帯域の余りが少なく、尤度の差だけでは 5 と 6 を
+/// 取り違えることが多かった
+const GAP_LOG_PRIOR: [f64; GAP_MAX - GAP_MIN + 1] = [-3.8, -0.15, -2.15, -9.0];
 /// 0 の消失で埋めて追従を続ける、チップが落としたブロックの最大数。BonDriver_S1UD.dll と同じ値
 const MAX_FILLED_BLOCKS: u32 = 8;
 /// 試行で復調するブロックの先頭のサンプル数と、誤差の評価から除くシンボル数。
@@ -396,7 +401,7 @@ impl Likelihood {
         let mut best = (f64::NEG_INFINITY, GAP_DEFAULT);
         for g in LIK_MIN..=LIK_MAX {
             let (l, logdet) = &self.chol[g - GAP_MIN];
-            let ll = -quad_form(l, &v) - logdet;
+            let ll = -quad_form(l, &v) - logdet + GAP_LOG_PRIOR[g - GAP_MIN];
             if ll > best.0 {
                 best = (ll, g);
             }
@@ -523,8 +528,13 @@ pub struct S1udFrontend {
 
 impl S1udFrontend {
     pub fn new(fs: f64, pll_scale: f32) -> Self {
+        Self::with_profile(fs, pll_scale, QamProfile::J83B)
+    }
+
+    /// 方式を指定して作る (J.83 Annex C など)
+    pub fn with_profile(fs: f64, pll_scale: f32, profile: QamProfile) -> Self {
         Self {
-            demod: QamDemod::new(fs, pll_scale),
+            demod: QamDemod::with_profile(fs, pll_scale, profile),
             fs,
             pll_scale,
             prev_seq: None,
@@ -576,7 +586,7 @@ impl S1udFrontend {
                 self.stats.lost_blocks += u64::from(l);
                 if !(l <= MAX_FILLED_BLOCKS && self.bridge(&x, l, out)) {
                     // 欠落が長いか、落ちた時間の長さを決められないときは、前後をつながずに作り直す
-                    self.demod = QamDemod::new(self.fs, self.pll_scale);
+                    self.demod = QamDemod::with_profile(self.fs, self.pll_scale, self.demod.profile());
                     self.stats.resets += 1;
                     reset = true;
                     self.demod.push(&x, out);
@@ -622,7 +632,7 @@ impl S1udFrontend {
                 let decisive = trials.as_ref().and_then(|t| {
                     let mut e: Vec<(f32, usize)> = t.iter().enumerate().map(|(i, c)| (c.0, i)).collect();
                     e.sort_by(|a, b| a.0.total_cmp(&b.0));
-                    let good = self.demod.stats.mer_db >= TRIAL_MIN_MER_DB;
+                    let good = self.demod.stats.mer_db >= TRIAL_MIN_MER_DB - self.demod.profile().mer_margin_db();
                     (good && (e.len() == 1 || e[0].0 <= TRIAL_RATIO * e[1].0)).then_some(cands[e[0].1].0)
                 });
                 let choice = match decisive {
@@ -683,7 +693,7 @@ impl S1udFrontend {
         };
         let mut e: Vec<(f32, usize)> = t.iter().enumerate().map(|(i, c)| (c.0, i)).collect();
         e.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if !(self.demod.stats.mer_db >= TRIAL_MIN_MER_DB && e[0].0 <= TRIAL_RATIO * e[1].0) {
+        if !(self.demod.stats.mer_db >= TRIAL_MIN_MER_DB - self.demod.profile().mer_margin_db() && e[0].0 <= TRIAL_RATIO * e[1].0) {
             return false;
         }
         let (_, d, sym) = t.swap_remove(e[0].1);
@@ -703,7 +713,7 @@ impl S1udFrontend {
             return None;
         }
         // 試行の末尾 TRIAL_SAMPLES に相当するシンボル数。欠落の影響が残る先頭の TRIAL_SKIP を除いて評価する
-        let tail_syms = (TRIAL_SAMPLES as f64 * SYMBOL_RATE / self.fs) as usize;
+        let tail_syms = (TRIAL_SAMPLES as f64 * self.demod.profile().symbol_rate / self.fs) as usize;
         let mut res = Vec::with_capacity(fills.len());
         for (_, content) in fills {
             let mut d = self.demod.clone();
@@ -719,7 +729,7 @@ impl S1udFrontend {
             if eval.len() < TRIAL_MIN_SYMBOLS {
                 return None;
             }
-            let e = eval.iter().map(|&z| decision_error(z)).sum::<f32>() / eval.len() as f32;
+            let e = eval.iter().map(|&z| d.decision_error(z)).sum::<f32>() / eval.len() as f32;
             res.push((e, d, sym));
         }
         Some(res)
