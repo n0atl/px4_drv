@@ -9,6 +9,7 @@
 #include "../stream_overflow.hpp"
 #include "../winusb_io.hpp"
 #include "msg.h"
+#include "util.hpp"
 #include "../resource.h"
 #include <algorithm>
 #include <array>
@@ -79,10 +80,14 @@ class Receiver final : public ReceiverBase, private SessionPort {
 public:
     // J.83B は、利用者が用意した IQ を送出する firmware と helper を指定したときだけ受け付ける
     struct J83bConfig {std::filesystem::path firmware,helper,log;};
+    // 最終の出力から null パケットと ISDB-C の TSMF のヘッダを除くか (INI の DiscardNullPackets と
+    // DiscardTsmfHeaderPackets。PX-MLT と同じく、TSMF の TS を選び出した後に除く)
+    struct OutputConfig {bool discard_null=false,discard_tsmf_header=false;};
     Receiver(std::shared_ptr<WinUsbHandles> handles,HANDLE removed,UCHAR in,std::size_t alignment,
-             const std::filesystem::path& directory,const std::filesystem::path& firmware,const J83bConfig* j83b)
+             const std::filesystem::path& directory,const std::filesystem::path& firmware,const J83bConfig* j83b,
+             OutputConfig output)
         : ReceiverBase(0),handles_(std::move(handles)),usb_(handles_->usb),removed_(removed),in_(in),alignment_(alignment),
-          host_directory_(directory),firmware_(firmware),
+          host_directory_(directory),firmware_(firmware),output_(output),
           session_(*this,j83b ? &iq_helper_ : nullptr,static_cast<unsigned>(TransferCount))
     {
         if (j83b) {j83b_=*j83b;iq_helper_.Configure(j83b_.helper.wstring(),j83b_.log.wstring());}
@@ -125,7 +130,7 @@ public:
         if (capture) {
             if (!stream_buf_->Alloc(188*8192)) return -ENOMEM;
             stream_buf_->SetThresholdSize(188*32);
-            stream_buf_->SetDiscardNullPacketsOnOutput(false);
+            stream_buf_->SetDiscardNullPacketsOnOutput(output_.discard_null);
             stream_buf_->Start(); capturing_=true;
             return session_.SetCapture(true);
         }
@@ -157,6 +162,8 @@ protected:
         std::lock_guard<std::mutex> lock(mutex_);
         if (!open_) return -EINVAL;
         if (params_.bandwidth && params_.bandwidth!=6) return -EINVAL;
+        // TSMF のヘッダは TS の選び出しに使った後の最終の出力で除く (地デジと J.83B には適用しない)
+        stream_buf_->SetDiscardTsmfHeaderPacketsOnIsdbCOutput(params_.system==SystemType::ISDB_C && output_.discard_tsmf_header);
         Session::System system;
         switch (params_.system) {
         case SystemType::ISDB_T: system=Session::System::Isdbt; break;
@@ -441,10 +448,16 @@ private:
                             trace->last_pid=((last[1]&31)<<8)|last[2];trace->last_cc=last[3]&15;
                         }
                     }
-                    std::size_t bytes=size;
-                    const bool written=stream_buf_->Write(data,bytes);
+                    // 配信のバッファーは null パケットの除去を 1 回の書き込みが 1 パケットの場合だけ行うため、
+                    // TS をパケットごとに分けて書く (地デジの TS はパケットの境界で揃って届く)
+                    while (size) {
+                        const std::size_t n=size>=188 ? 188 : size;
+                        std::size_t bytes=n;
+                        const bool written=stream_buf_->Write(data,bytes);
+                        overflow.Record(written,n,bytes);
+                        data+=n; size-=n;
+                    }
                     stream_buf_->NotifyWrite();
-                    overflow.Record(written,size,bytes);
                     return true;
                 });
             if (trace && received.parsed) {
@@ -466,6 +479,7 @@ private:
     WINUSB_INTERFACE_HANDLE usb_; HANDLE removed_; UCHAR in_; std::size_t alignment_;
     std::filesystem::path host_directory_,firmware_;
     J83bConfig j83b_;
+    const OutputConfig output_;
     // session_ より先に作り、後に壊す (session_ が helper を参照する)
     IqHelper iq_helper_;
     Session session_;
@@ -526,8 +540,12 @@ int Device::Init()
     auto handles=std::make_shared<WinUsbHandles>(usb_dev_.dev,usb_dev_.winusb);
     usb_dev_.dev=INVALID_HANDLE_VALUE;
     usb_dev_.winusb=nullptr;
+    // 既定は除かない (配布用の INI では PX-MLT などと同じく true にしている)
+    Receiver::OutputConfig output;
+    output.discard_null=px4::util::wtob(device_def_.configs.Get(L"DiscardNullPackets",L"false"));
+    output.discard_tsmf_header=px4::util::wtob(device_def_.configs.Get(L"DiscardTsmfHeaderPackets",L"false"));
     receiver_=std::make_unique<Receiver>(std::move(handles),removed_,in,packet-SMS_HEADER_SIZE,directory,firmware,
-        j83b ? &j83b_config : nullptr);
+        j83b ? &j83b_config : nullptr,output);
     const auto& def=device_def_.receivers[0];command::ReceiverInfo info{};
     wcscpy_s(info.device_name,device_def_.name.c_str());info.device_guid=device_def_.guid;
     wcscpy_s(info.receiver_name,def.name.c_str());info.receiver_guid=def.guid;

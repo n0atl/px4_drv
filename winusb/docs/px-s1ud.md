@@ -43,7 +43,11 @@ PX-S1UD に内蔵カードリーダーはありません。スクランブル解
 そのため、選局中も USB の受信は続けます。前のチャンネルの TS はホストの TS バッファを破棄して捨て、
 ロック確定前と選局前に投入した受信要求の TS は、受信の世代の不一致として配信しません。
 受信の端数は188バイトの TS パケットへ連結し、Siano の制御ヘッダーは出力から取り除きます。
-全 PID の受信を要求し、null パケットと同期後の TEI パケットも残します。
+全 PID の受信を要求し、同期後の TEI パケットも残します。
+null パケット（PID 0x1FFF）は、`DriverHost_PX4.ini` の `[DeviceDefinition16.Config]` の `DiscardNullPackets` が `true`
+（配布用の INI の既定）のとき、最終の出力から除きます。地デジの TS はもともと null パケットがほとんどなく（13ch で約 16.9 Mbps）、
+主に ISDB-C で TSMF の TS を選び出した後の null パケットを除くための設定です。
+`DiscardTsmfHeaderPackets` が `true` のときは、ISDB-C の出力から TSMF のヘッダ（PID 0x002F）も除きます。
 
 移植元の BonDriver にある `FramedStream`（パイプ内に残った旧世代の TS を BonDriver 側でも除く仕組み）は、この版には入っていません。
 選局直後の TS は、ほかの機種と同じく BonDriver の選局時のパージで捨てられます。
