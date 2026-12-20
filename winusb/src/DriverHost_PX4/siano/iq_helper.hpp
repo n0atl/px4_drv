@@ -25,7 +25,7 @@ public:
     IqHelper& operator=(const IqHelper&)=delete;
     // 起動する helper の実行ファイルと、標準エラー出力のログ
     void Configure(const std::wstring& exe,const std::wstring& log) {exe_=exe;log_=log;}
-    int Start(TsHandler ts) override;
+    int Start(TsHandler ts,const char* system) override;
     // 受信スレッドから呼ぶ。待たずに複製してキューへ積み、満杯なら捨てて数える。
     // 捨てたブロックは helper がブロック番号の欠落として検出する
     void Feed(const std::uint8_t* block,std::size_t size) override;

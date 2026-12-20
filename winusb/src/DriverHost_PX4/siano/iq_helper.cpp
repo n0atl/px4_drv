@@ -29,7 +29,7 @@ std::wstring Quote(const std::wstring& input)
 void CloseIf(HANDLE& h) {if (h && h!=INVALID_HANDLE_VALUE) CloseHandle(h);h=nullptr;}
 }
 
-int IqHelper::Start(TsHandler ts)
+int IqHelper::Start(TsHandler ts,const char* system)
 {
     const std::wstring& exe=exe_;
     const std::wstring& log=log_;
@@ -58,7 +58,8 @@ int IqHelper::Start(TsHandler ts)
     if (!InitializeProcThreadAttributeList(startup.lpAttributeList,1,0,&attribute_size)) {cleanup();Stop();return -EIO;}
     HANDLE inherited[]={child_input,child_output,child_error};
     const bool attr_ok=UpdateProcThreadAttribute(startup.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,inherited,sizeof(inherited),nullptr,nullptr)!=FALSE;
-    std::wstring command=Quote(exe)+L" serve-s1ud";
+    std::wstring command=Quote(exe)+L" serve-s1ud --system ";
+    for (const char* p=system;*p;++p) command+=static_cast<wchar_t>(*p);
     PROCESS_INFORMATION process{};
     const BOOL created=attr_ok && CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,TRUE,
         CREATE_NO_WINDOW|CREATE_SUSPENDED|EXTENDED_STARTUPINFO_PRESENT,nullptr,nullptr,&startup.StartupInfo,&process);

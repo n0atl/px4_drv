@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
+#include <string>
 #include <vector>
 
 using namespace px4::siano;
@@ -26,7 +27,8 @@ struct FakeHelper final : IqProcess {
     int start_error=0; unsigned starts=0,stops=0,fed=0; std::size_t started_after=0;
     bool running=false; std::int32_t mer=-1; std::uint64_t last=0;
     std::size_t* sent_count=nullptr;
-    int Start(TsHandler) override {++starts;if (sent_count) started_after=*sent_count;if (start_error) return start_error;running=true;return 0;}
+    std::string system;
+    int Start(TsHandler,const char* s) override {system=s;++starts;if (sent_count) started_after=*sent_count;if (start_error) return start_error;running=true;return 0;}
     void Feed(const std::uint8_t*,std::size_t) override {++fed;}
     void Stop() override {++stops;running=false;}
     bool Running() const override {return running;}
@@ -160,6 +162,7 @@ void IsdbtAndJ83b()
     const auto before=port.sent_count;
     Require(session.Tune(Session::System::J83b,138750)==0,"J.83B tune");
     Require(helper.starts==1 && helper.started_after==before,"helper starts before the firmware switch");
+    Require(helper.system=="j83b","J.83B helper mode");
     Require(port.recovery_during_reload,"receive recovery is allowed during the reload");
     Require(!session.ReloadRecovery(),"receive recovery ends with the reload");
     Require(port.mode==ModeJ83b && port.sent.back()==MSG_IQ_STREAM_REQ,"J.83B firmware loaded and IQ stream started");
@@ -180,6 +183,11 @@ void IsdbtAndJ83b()
     // 地デジの firmware のまま開き直し、J.83B の後に地デジへ戻る選局
     Require(session.Open()==0,"reopen");
     Require(session.Tune(Session::System::J83b,138750)==0 && port.mode==ModeJ83b,"J.83B again");
+    // J.83C は同じ firmware のまま、helper の方式だけを変えて起動し直す
+    const auto starts=helper.starts;
+    Require(session.Tune(Session::System::J83c64,405000)==0 && port.mode==ModeJ83b &&
+        helper.starts==starts+1 && helper.system=="j83c64","J.83C 64QAM restarts the helper in its mode");
+    Require(session.Tune(Session::System::J83c256,207000)==0 && helper.system=="j83c256","J.83C 256QAM helper mode");
     port.sent.clear();
     Require(session.Tune(Session::System::Isdbt,479143)==0 && port.mode==ModeIsdbt,"ISDB-T after J.83B reloads the firmware");
     Require(port.sent.back()==MSG_SMS_ADD_PID_FILTER_REQ,"ISDB-T tune after the reload");

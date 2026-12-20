@@ -30,7 +30,8 @@ public:
     // helper の TS を受け取る。false を返すと helper を失敗として止める
     using TsHandler=std::function<bool(const std::uint8_t*,std::size_t)>;
     virtual ~IqProcess()=default;
-    virtual int Start(TsHandler ts)=0;
+    // system は helper の serve-s1ud へ渡す方式 (j83b、j83c64、j83c256)
+    virtual int Start(TsHandler ts,const char* system)=0;
     // 受信のスレッドから呼ぶ。待たずに複製してキューへ積み、満杯なら捨てて数える
     virtual void Feed(const std::uint8_t* block,std::size_t size)=0;
     // 標準入力を閉じて helper の終了を待つ (期限を過ぎたら強制終了する)
@@ -85,7 +86,9 @@ struct Received {
 
 class Session final : private Io {
 public:
-    enum class System {Isdbt,J83b};
+    // J.83C (ISDB-C のトランスモジュレーション) は J.83B と同じ IQ を送出する firmware と helper で受け、
+    // helper の復調の方式だけが変わる。変調は選局ごとに決める (ReceiverBase の 64QAM から 256QAM への自動の切り替え)
+    enum class System {Isdbt,J83b,J83c64,J83c256};
     // transfers は受信要求の本数。読み込み直しの間に回復させる受信の失敗の上限 (4 倍) に使う。
     // helper が nullptr なら J.83B を受け付けない
     Session(SessionPort& port,IqProcess* helper,unsigned transfers)
@@ -102,7 +105,7 @@ public:
     bool IsOpen() const {return open_;}
     // 配信の開始と停止。開始は配信のバッファーを用意した後、停止はバッファーを止める前に呼ぶ
     int SetCapture(bool capture);
-    // 選局 (地デジは ChSet の kHz、J.83B は中心周波数の kHz)
+    // 選局 (地デジは ChSet の kHz、J.83B と J.83C は中心周波数の kHz)
     int Tune(System system,std::uint32_t frequency_khz);
     bool Tuned() const {return tuned_;}
     // ロックと C/N (dB×1000)。地デジは統計を 100 ms に 1 回だけ読む
@@ -158,7 +161,7 @@ private:
     void Deliver(std::uint16_t type,const std::uint8_t* payload,std::size_t size);
     int ReloadIsdbt();
     int TuneJ83b(std::uint32_t frequency_khz);
-    int StartIqHelper();
+    int StartIqHelper(System system);
     int StopIq();
     void LogSignal(const std::vector<std::uint8_t>& p);
     void DisableOutput() {gate_.SetEnabled(false);output_=false;}

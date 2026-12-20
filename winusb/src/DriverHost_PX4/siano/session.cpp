@@ -120,11 +120,33 @@ int Session::CheckLock(bool& locked,std::int32_t& cnr)
     return 0;
 }
 
+namespace {
+const char* SystemName(Session::System system)
+{
+    switch (system) {
+    case Session::System::J83b: return "J.83B";
+    case Session::System::J83c64: return "J.83C 64QAM";
+    case Session::System::J83c256: return "J.83C 256QAM";
+    default: return "ISDB-T";
+    }
+}
+// helper の serve-s1ud の --system の値
+const char* HelperSystem(Session::System system)
+{
+    switch (system) {
+    case Session::System::J83c64: return "j83c64";
+    case Session::System::J83c256: return "j83c256";
+    default: return "j83b";
+    }
+}
+}
+
 int Session::Tune(System system,std::uint32_t frequency_khz)
 {
-    const bool j83b=system==System::J83b;
+    // J.83B と J.83C は IQ を送出する firmware と helper で受ける
+    const bool j83b=system!=System::Isdbt;
     if (!open_) return -EINVAL;
-    // J.83B はチャンネル定義の中心周波数 (kHz) をそのまま使う (MSi2500 と同じ範囲)
+    // J.83B と J.83C はチャンネル定義の中心周波数 (kHz) をそのまま使う (MSi2500 と同じ範囲)
     if (j83b && (!helper_ || frequency_khz<90000 || frequency_khz>775000)) return -EINVAL;
     if (port_.Removed()) return -ECANCELED;
     if (error_) return error_;
@@ -139,17 +161,18 @@ int Session::Tune(System system,std::uint32_t frequency_khz)
     // helperの起動失敗はUSB通信の異常ではない。ファームウェアを切り替える前に起動し、
     // 失敗時も同じ接続で次の選局を受け付ける。
     if (!ret && j83b) {
-        if (const int helper_error=StartIqHelper()) return helper_error;
+        if (const int helper_error=StartIqHelper(system)) return helper_error;
     }
     if (!ret) {
         if (j83b) ret=TuneJ83b(frequency_khz);
+        if (!ret && j83b) msg_info("PX-S1UD: %s started frequency_khz=%u\n",SystemName(system),frequency_khz);
         else {
             if (loaded_==Loaded::J83b) ret=ReloadIsdbt();
             if (!ret) ret=frontend_.Tune(frequency_khz);
         }
     }
     if (ret) {
-        msg_err("PX-S1UD: tune failed system=%s frequency_khz=%u ret=%d\n",j83b ? "J.83B" : "ISDB-T",frequency_khz,ret);
+        msg_err("PX-S1UD: tune failed system=%s frequency_khz=%u ret=%d\n",SystemName(system),frequency_khz,ret);
         // 失敗した後の要求と応答の対応は保証できないため、この open を失敗状態にする
         StopIq();
         Fail(ret);
@@ -171,7 +194,7 @@ int Session::ReloadIsdbt()
     return 0;
 }
 
-int Session::StartIqHelper()
+int Session::StartIqHelper(System system)
 {
     // helper を先に起動し、IQ の送出の始めのブロックから渡す
     // helper の読み取りスレッドだけが呼ぶため、書き込みの関数はこの起動の間だけ callback が持つ。
@@ -179,8 +202,8 @@ int Session::StartIqHelper()
     int ret=helper_->Start([this,writer](const std::uint8_t* data,std::size_t size) {
         iq_output_.Write([&] {writer(data,size);});
         return true;
-    });
-    if (ret) {msg_err("PX-S1UD: J.83B helper start failed ret=%d\n",ret);return ret;}
+    },HelperSystem(system));
+    if (ret) {msg_err("PX-S1UD: %s helper start failed ret=%d\n",SystemName(system),ret);return ret;}
     return 0;
 }
 
@@ -203,7 +226,6 @@ int Session::TuneJ83b(std::uint32_t frequency_khz)
         return ret;
     }
     iq_=true; iq_output_.SetEnabled(capture_);
-    msg_info("PX-S1UD: J.83B started frequency_khz=%u\n",frequency_khz);
     return 0;
 }
 

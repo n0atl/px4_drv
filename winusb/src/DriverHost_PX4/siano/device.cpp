@@ -14,6 +14,7 @@
 #include <array>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -154,10 +155,24 @@ protected:
     int SetFrequency() override
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        const bool j83b=params_.system==SystemType::J83B;
         if (!open_) return -EINVAL;
-        if (!j83b && (params_.system!=SystemType::ISDB_T || (params_.bandwidth && params_.bandwidth!=6))) return -EINVAL;
-        return session_.Tune(j83b ? Session::System::J83b : Session::System::Isdbt,params_.freq);
+        if (params_.bandwidth && params_.bandwidth!=6) return -EINVAL;
+        Session::System system;
+        switch (params_.system) {
+        case SystemType::ISDB_T: system=Session::System::Isdbt; break;
+        case SystemType::J83B: system=Session::System::J83b; break;
+        case SystemType::ISDB_C:
+            // ISDB-C (J.83 Annex C) は J.83B と同じ IQ の経路で受け、helper の方式を変調で選ぶ。
+            // 変調の 0 (自動) は ReceiverBase::Tune が 64QAM、256QAM の順に置き換えてから呼ぶ。
+            // シンボルレートは helper が 5.274 Msps に固定しているため、それ以外は受け付けない
+            if (params_.symbol_rate && params_.symbol_rate!=5274) return -EINVAL;
+            if (params_.modulation==64) system=Session::System::J83c64;
+            else if (params_.modulation==256) system=Session::System::J83c256;
+            else return -EINVAL;
+            break;
+        default: return -EINVAL;
+        }
+        return session_.Tune(system,params_.freq);
     }
     int SetStreamId() override { return 0; }
 private:
@@ -254,10 +269,23 @@ private:
     {
         // 記録は helper の起動ごとに作り、その起動の間だけ helper の読み取りスレッドが使う
         auto overflow=std::make_shared<px4::StreamOverflowLog>("PX-S1UD J.83B");
-        return [this,overflow](const std::uint8_t* data,std::size_t size) {
-            std::size_t bytes=size;
-            const bool written=stream_buf_->Write(data,bytes);
-            overflow->Record(written,size,bytes);
+        // 配信のバッファーは、TSMF の TS の選別と ISDB-C の 64QAM と 256QAM の判定に使う入力の数を、
+        // 1 回の書き込みが 1 パケット (188 バイト) の場合だけ扱う。helper はパケットをまとめて返すため、
+        // まとめて書くと TSMF の TS が 1 つも出ず、64QAM で受信できても TS がないと判定された。
+        // パケットごとに分けて書き、出力の区切りがパケットの途中になった場合は端数を次へ持ち越す
+        auto partial=std::make_shared<std::pair<std::array<std::uint8_t,188>,std::size_t>>();
+        return [this,overflow,partial](const std::uint8_t* data,std::size_t size) {
+            auto& [packet,filled]=*partial;
+            while (size) {
+                const std::size_t take=(std::min)(size,packet.size()-filled);
+                std::memcpy(packet.data()+filled,data,take);
+                filled+=take; data+=take; size-=take;
+                if (filled<packet.size()) break;
+                filled=0;
+                std::size_t bytes=packet.size();
+                const bool written=stream_buf_->Write(packet.data(),bytes);
+                overflow->Record(written,packet.size(),bytes);
+            }
             stream_buf_->NotifyWrite();
         };
     }
@@ -460,11 +488,14 @@ Device::~Device() {SetAvailability(false);Term();if (removed_) CloseHandle(remov
 int Device::Init()
 {
     if (usb_dev_.descriptor.idVendor!=0x3275 || usb_dev_.descriptor.idProduct!=0x0080) return -ENODEV;
-    // J.83B は INI の System に書き、J83BFirmwarePath を指定した場合だけ受け付ける
+    // J.83B と ISDB-C は INI の System に書き、J83BFirmwarePath を指定した場合だけ受け付ける。
+    // ISDB-C も J.83B と同じ IQ を送出する firmware と helper を使う
     if (device_def_.receivers.size()!=1) return -EINVAL;
     const auto systems=device_def_.receivers[0].systems;
-    const bool j83b=(systems&SystemType::J83B)==SystemType::J83B;
-    if (systems!=SystemType::ISDB_T && systems!=(SystemType::ISDB_T|SystemType::J83B)) return -EINVAL;
+    const auto iq_systems=SystemType::J83B|SystemType::ISDB_C;
+    const bool j83b=(systems&iq_systems)!=SystemType::UNSPECIFIED;
+    const auto allowed=static_cast<std::uint32_t>(SystemType::ISDB_T|iq_systems);
+    if ((systems&SystemType::ISDB_T)!=SystemType::ISDB_T || (static_cast<std::uint32_t>(systems)&~allowed)) return -EINVAL;
     USB_INTERFACE_DESCRIPTOR descriptor{};
     if (!WinUsb_QueryInterfaceSettings(usb_dev_.winusb,0,&descriptor)) return -EIO;
     UCHAR in=0; USHORT packet=0; bool out=false;
@@ -486,7 +517,7 @@ int Device::Init()
     if (j83b) {
         const auto absolute=[&](std::filesystem::path p) {return (p.is_relative() ? directory/p : p).lexically_normal();};
         const std::filesystem::path j83b_firmware=device_def_.configs.Get(L"J83BFirmwarePath",L"");
-        if (j83b_firmware.empty()) {msg_err("PX-S1UD: System includes J.83B but J83BFirmwarePath is not set\n");return -EINVAL;}
+        if (j83b_firmware.empty()) {msg_err("PX-S1UD: System includes J.83B or ISDB-C but J83BFirmwarePath is not set\n");return -EINVAL;}
         j83b_config.firmware=absolute(j83b_firmware);
         j83b_config.helper=absolute(device_def_.configs.Get(L"HelperPath",L"msi2500\\msi2500_frontend.exe"));
         // ログ名は DriverHost 内の機器番号で区別する (MSi2500 と同じ)
