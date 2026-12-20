@@ -302,6 +302,7 @@ fn s1ud_loop(rx: Receiver<Vec<u8>>, tx: SyncSender<SymMsg>, stats: Arc<Mutex<J83
         s.lost_samples = front.stats.lost_blocks * S1UD_BLOCK_SAMPLES as u64;
         s.gaps = front.stats.lost_blocks;
         s.segments = front.stats.resets + 1;
+        s.bridged = front.stats.bridged;
         // 復調器は作り直すたびに数え直すため、受けたブロック数から全区間のサンプル数を求める
         s.samples = front.stats.blocks * S1UD_BLOCK_SAMPLES as u64;
         s.qam = front.demod_stats().clone();

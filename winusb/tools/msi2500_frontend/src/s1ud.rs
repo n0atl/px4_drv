@@ -50,8 +50,13 @@ const GAP_DEFAULT: usize = 5;
 /// J.83C (約 6 MHz を占め、±6 MHz に隣のチャンネルがある) では帯域の余りが少なく、尤度の差だけでは 5 と 6 を
 /// 取り違えることが多かった
 const GAP_LOG_PRIOR: [f64; GAP_MAX - GAP_MIN + 1] = [-3.8, -0.15, -2.15, -9.0];
-/// 0 の消失で埋めて追従を続ける、チップが落としたブロックの最大数。BonDriver_S1UD.dll と同じ値
-const MAX_FILLED_BLOCKS: u32 = 8;
+/// 同じ収録での欠落の長さの平均と標準偏差 (チップがブロックを落としたときの合計の候補を絞るのに使う)
+const GAP_MEAN: f64 = 5.10;
+const GAP_STD: f64 = 0.36;
+/// 0 の消失で埋めて追従を続ける、チップが落としたブロックの最大数。
+/// BonDriver_S1UD.dll と同じ 8 では、チップが送信枠 1 周分 (既定の firmware で 12 ブロック) をまとめて落とす
+/// いつもの欠落を一度もつなげず、復調器を作り直していた (297 MHz の 40 秒の収録で 3 回)。送信枠の数より大きくする
+const MAX_FILLED_BLOCKS: u32 = 16;
 /// 試行で復調するブロックの先頭のサンプル数と、誤差の評価から除くシンボル数。
 /// 埋めた区間の推定誤差は整合フィルター (±6 シンボル) と等化器 (16 シンボル) を通じて前後へ広がるため除く
 const TRIAL_SAMPLES: usize = 640;
@@ -395,11 +400,11 @@ impl Likelihood {
         !self.chol.is_empty()
     }
 
-    /// v は欠落の前の LIK_SIDE サンプルと後の LIK_SIDE サンプル。最も尤度の高い長さを返す
-    fn decide(&self, v: &[Complex32]) -> usize {
+    /// v は欠落の前の LIK_SIDE サンプルと後の LIK_SIDE サンプル。候補 (GAP_MIN..=GAP_MAX) のうち最も尤度の高い長さを返す
+    fn decide(&self, v: &[Complex32], cands: &[usize]) -> usize {
         let v: Vec<Complex64> = v.iter().map(|z| Complex64::new(z.re as f64, z.im as f64) - self.mean).collect();
         let mut best = (f64::NEG_INFINITY, GAP_DEFAULT);
-        for g in LIK_MIN..=LIK_MAX {
+        for &g in cands {
             let (l, logdet) = &self.chol[g - GAP_MIN];
             let ll = -quad_form(l, &v) - logdet + GAP_LOG_PRIOR[g - GAP_MIN];
             if ll > best.0 {
@@ -635,6 +640,19 @@ impl S1udFrontend {
                     let good = self.demod.stats.mer_db >= TRIAL_MIN_MER_DB - self.demod.profile().mer_margin_db();
                     (good && (e.len() == 1 || e[0].0 <= TRIAL_RATIO * e[1].0)).then_some(cands[e[0].1].0)
                 });
+                // 試行で決まらないときに尤度で比べる候補。MER が試行を採用できる値のときは、試行の誤差が最良の
+                // 1 / TRIAL_RATIO 倍を超える候補を除く。297 MHz の収録では、約 10 ms の雑音で候補の誤差が近づき
+                // 試行で決まらなかったブロックで、尤度が試行の誤差が最良の約 2 倍の 4 を選び (正しくは試行の最良の 5)、
+                // シンボルがずれて同期を失った。判定帰還へ移った直後で MER が低い間は試行の誤差が当てにならず、
+                // 候補を絞ると正しい長さを除くことがあった (合成した J.83B の試験)
+                let trial_reliable = self.demod.stats.mer_db >= TRIAL_MIN_MER_DB - self.demod.profile().mer_margin_db();
+                let lik_cands: Vec<usize> = match trials.as_ref().filter(|_| trial_reliable) {
+                    Some(t) => {
+                        let best = t.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
+                        t.iter().zip(&cands).filter(|(c, _)| c.0 * TRIAL_RATIO <= best).map(|(_, k)| k.0).collect()
+                    }
+                    None => (LIK_MIN..=LIK_MAX).collect(),
+                };
                 let choice = match decisive {
                     Some(n) => {
                         self.stats.trial_decisions += 1;
@@ -643,7 +661,7 @@ impl S1udFrontend {
                     None => match ctx.as_ref() {
                         Some(v) => {
                             self.stats.likelihood_decisions += 1;
-                            self.lik.decide(v)
+                            self.lik.decide(v, &lik_cands)
                         }
                         None => GAP_DEFAULT,
                     },
@@ -684,21 +702,53 @@ impl S1udFrontend {
     /// 落ちた時間は l ブロック分のサンプルと l + 1 か所の欠落で、欠落の長さごとに候補を試行して選ぶ。
     /// 判定帰還で追従していないか、候補がはっきり分かれないときは false を返す (呼び出し側が作り直す)
     fn bridge(&mut self, x: &[Complex32], l: u32, out: &mut Vec<Complex32>) -> bool {
-        let (l, n) = (l as usize, l as usize + 1);
-        let cands: Vec<(usize, Vec<Complex32>)> = (l * BLOCK_SAMPLES + n * GAP_MIN..=l * BLOCK_SAMPLES + n * GAP_MAX)
-            .map(|z| (z, vec![Complex32::default(); z]))
-            .collect();
-        let Some(mut t) = self.trial(x, &cands, true) else {
+        if !self.demod.stats.dd {
             return false;
-        };
-        let mut e: Vec<(f32, usize)> = t.iter().enumerate().map(|(i, c)| (c.0, i)).collect();
+        }
+        let (l, n) = (l as usize, l as usize + 1);
+        // 欠落の合計の候補は、1 か所の長さの平均と標準偏差 (GAP_MEAN、GAP_STD) から平均 ± (4σ + 1) に限る。
+        // 判定誤差は整数シンボル分のずれを区別できず、12 ブロックの欠落 (13 か所) の試行では、正しい長さのほか
+        // 約 9 サンプル (4 シンボル) ずつずれた長さでも誤差が小さくなり、候補がはっきり分かれなかった
+        let centre = n as f64 * GAP_MEAN;
+        let half = 4.0 * (n as f64).sqrt() * GAP_STD + 1.0;
+        let zmin = l * BLOCK_SAMPLES + ((centre - half).floor() as usize).max(n * GAP_MIN);
+        let zmax = l * BLOCK_SAMPLES + ((centre + half).ceil() as usize).min(n * GAP_MAX);
+        // 候補は落ちた長さだけが違うため、先頭のサンプルと最短の長さの 0 までを一度だけ復調し、
+        // 候補ごとには残りの 0 とブロックの先頭だけを試行する。12 ブロックの欠落では候補が 40 個あり、
+        // 候補ごとに約 9 万サンプルを復調し直すと、1 回の欠落に実時間の数十 ms 分の計算がかかる
+        let mut base = self.demod.clone();
+        let mut base_sym = Vec::new();
+        let mut head = vec![Complex32::default(); 1 + zmin];
+        head[0] = x[0];
+        base.push_erased(&head, 0..head.len(), &mut base_sym);
+        let tail_syms = (TRIAL_SAMPLES as f64 * self.demod.profile().symbol_rate / self.fs) as usize;
+        let mut res: Vec<(f32, QamDemod, Vec<Complex32>)> = Vec::with_capacity(zmax - zmin + 1);
+        for k in 0..=zmax - zmin {
+            let mut d = base.clone();
+            let mut sym = Vec::new();
+            let mut seg = vec![Complex32::default(); k];
+            seg.extend_from_slice(&x[1..1 + TRIAL_SAMPLES]);
+            d.push_erased(&seg, 0..k, &mut sym);
+            if !d.stats.dd || d.stats.restarts != self.demod.stats.restarts {
+                return false;
+            }
+            let eval = &sym[sym.len().saturating_sub(tail_syms)..];
+            let eval = eval.get(TRIAL_SKIP..).unwrap_or(&[]);
+            if eval.len() < TRIAL_MIN_SYMBOLS {
+                return false;
+            }
+            let e = eval.iter().map(|&z| d.decision_error(z)).sum::<f32>() / eval.len() as f32;
+            res.push((e, d, sym));
+        }
+        let mut e: Vec<(f32, usize)> = res.iter().enumerate().map(|(i, c)| (c.0, i)).collect();
         e.sort_by(|a, b| a.0.total_cmp(&b.0));
         if !(self.demod.stats.mer_db >= TRIAL_MIN_MER_DB - self.demod.profile().mer_margin_db() && e[0].0 <= TRIAL_RATIO * e[1].0) {
             return false;
         }
-        let (_, d, sym) = t.swap_remove(e[0].1);
+        let (_, d, sym) = res.swap_remove(e[0].1);
         self.demod = d;
         self.stats.bridged += 1;
+        out.extend_from_slice(&base_sym);
         out.extend_from_slice(&sym);
         self.demod.push(&x[1 + TRIAL_SAMPLES..], out);
         true
@@ -707,7 +757,6 @@ impl S1udFrontend {
     /// 判定帰還で追従しているときに、欠落の候補 (長さ, 埋める内容) ごとに復調器を複製してブロックの先頭を試行し、
     /// 候補の順に (判定誤差, 復調器, 出力したシンボル) を返す。判定に足るシンボルが得られない候補があれば None。
     /// 埋めた区間は消失として渡す。erase_head のときは先頭のサンプルも消失とする
-    /// (ブロックを落としたあとは、先頭のサンプルと前のサンプルの間の時間が分からないため)
     fn trial(&mut self, x: &[Complex32], fills: &[(usize, Vec<Complex32>)], erase_head: bool) -> Option<Vec<(f32, QamDemod, Vec<Complex32>)>> {
         if !self.demod.stats.dd {
             return None;

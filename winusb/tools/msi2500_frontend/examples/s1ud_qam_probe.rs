@@ -62,10 +62,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         n += 1;
         if n % (blocks_per_second / 2) == 0 {
             let q = front.demod_stats();
-            println!(
+            print!(
                 "t={:5.2}s dd={} mer={:5.1}dB restarts={} timing={:+.1}ppm carrier={:+.0}Hz out={}",
                 n as f64 * 7360.0 / SAMPLE_RATE, q.dd, q.mer_db, q.restarts, q.timing_ppm, q.carrier_hz, q.output_symbols
             );
+            match &fec {
+                Some(d) => println!(" unc={} sync_losses={}", d.stats.rs_uncorrectable, d.stats.sync_losses),
+                None => println!(),
+            }
         }
     }
     println!("{:?}", front.stats);
