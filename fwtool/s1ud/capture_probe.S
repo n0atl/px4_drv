@@ -1741,6 +1741,7 @@ stream_tail_done:
     /* 詰めたブロックだけで受信レベルを測る */
     brne r19, 0, stream_agc_done
     jl agc_update
+    jl dc_update
 stream_agc_done:
     mov r18, r21
     add r17, r17, 1
@@ -2079,16 +2080,22 @@ pll_sequence_done:
     .balign 4
 /* 帯域ごとの RF の設定。各行はアドレス、マスク、副帯域 0 から 3 の値。副帯域は 84 MHz 未満、150 MHz 未満、
    360 MHz 未満、それ以上で、参照 firmware の 0x47afc と同じ境界。値は参照 firmware の 0x4ae84 の表と同じで、
-   副帯域 1 と 3 の列は実機の 138.75 MHz と 13ch の測定値とも一致した */
+   副帯域 1 と 3 の列は実機の 138.75 MHz と 13ch の測定値とも一致した。
+   ただし 360 MHz 未満の入力の選択 (0x852040 のビット 6 と 7、0x852000 のビット 19) は参照の値から変えている。
+   参照の値 (ビット 6 を落とし 7 を立てる VHF 側の入力) では、別の個体の PX-S1UD で 179 から 357 MHz のどこにも
+   信号が来なかった (標準偏差 約 2 LSB)。UHF 側の入力 (ビット 19) にしてビット 6 を立て 7 を落とすと、
+   357 MHz より下の CATV の 64QAM を受信できた (297 MHz で MER 27.7 dB、309 MHz で 24.7 dB)。
+   ビット 6 だけを立てると振幅は出るが MER が 10 dB 前後で、ビット 7 も落とす必要があった。
+   副帯域 0 と 1 (150 MHz 未満) も同じ値にしたが、この範囲の受信は確かめていない */
 rf_band_table:
-    .long 0x852040, 0x00000080, 0x00000080, 0x00000080, 0x00000080, 0x00000000
+    .long 0x852040, 0x00000080, 0x00000000, 0x00000000, 0x00000000, 0x00000000
     .long 0x852040, 0x00000100, 0x00000100, 0x00000100, 0x00000100, 0x00000000
-    .long 0x852000, 0x00080000, 0x00000000, 0x00000000, 0x00000000, 0x00080000
+    .long 0x852000, 0x00080000, 0x00080000, 0x00080000, 0x00080000, 0x00080000
     .long 0x85202c, 0x0ff00000, 0x00000000, 0x00000000, 0x00000000, 0x00000000
     .long 0x852034, 0x00ff0000, 0x00000000, 0x00000000, 0x00000000, 0x00000000
     .long 0x852040, 0x00007e00, 0x00007e00, 0x00007e00, 0x00007e00, 0x00002e00
     .long 0x852040, 0x07000000, 0x07000000, 0x02000000, 0x00000000, 0x00000000
-    .long 0x852040, 0x00000040, 0x00000000, 0x00000000, 0x00000000, 0x00000040
+    .long 0x852040, 0x00000040, 0x00000040, 0x00000040, 0x00000040, 0x00000040
     .long 0x852040, 0x00000002, 0x00000000, 0x00000000, 0x00000000, 0x00000000
     .long 0x852040, 0x00020000, 0x00020000, 0x00020000, 0x00020000, 0x00000000
     .long 0x852040, 0x00010000, 0x00000000, 0x00000000, 0x00000000, 0x00010000
@@ -2114,18 +2121,28 @@ gain_override:
 /* AGC の状態: 有効, 段列, 段数, 現在の段, 積算したブロック数, 振幅の積算 */
 agc_state:
     .long 0, 0, 0, 0, 0, 0
-/* RF ゲインの段列 (0x852000 の値)。弱い側から強い側へ並べる。いずれも参照 firmware の AGC が送出中に
-   選んでいた値で、327.25 MHz と 333.75 MHz と 138.75 MHz で RMS がこの順に増えた (隣の段との比は約 1.3 から 2 倍)。
-   360 MHz 以上は 580.75 MHz で同じく順序を確かめた */
-    .equ AGC_LOW_STEPS, 10
-    .equ AGC_LOW_START, 1
+/* 直流の補正の状態: 有効, I の和, Q の和, ためたブロック数 */
+dc_state:
+    .long 1, 0, 0, 0
+/* RF ゲインの段列 (0x852000 の値)。弱い側から強い側へ並べる。360 MHz の上下で同じ段列を使う
+   (下も上と同じ UHF 側の入力にしたため)。
+   参照 firmware の AGC が選んでいた値の段列では、405 MHz の 64QAM で AGC が 0x001c997a を選んで MER が 22 dB に
+   とどまり、同じ振幅で別のビットの組み合わせにすると 27 dB になった。ビットの効き方は 360 MHz の上下で違い、
+   上ではビット 0、2、3 が振幅を約 10 倍変えるが、下では変えなかった。
+   そこで、上下の両方で振幅が増える順に並ぶ値を実機で選んだ。309 MHz と 405 MHz の CATV で測った I の標準偏差は
+   次のとおりで (0x001c00ff の 405 MHz は測っていない)、隣の段との比は 2.1 倍以下。
+   00ff: 1.2 / -、01ff: 4.1 / 7.8、097f: 8.1 / 15.0、10ff: 17.0 / 31.7、917f: 32 / 60、91ff: 63 / 92、97ff: 107 / 114。
+   ビット 5 を落とすと 360 MHz 以上で信号が消え (0x001c09df の 405 MHz で 1.0)、
+   ビット 6 を落とすと 309 MHz で MER が約 5 dB 下がったため、どの段でも立てる。
+   開始の段の 0x001c10ff は 309 MHz で MER 23.1 dB、405 MHz で 27.2 dB だった */
+    .equ AGC_LOW_STEPS, 7
+    .equ AGC_LOW_START, 3
+    .equ AGC_HIGH_STEPS, 7
+    .equ AGC_HIGH_START, 3
 agc_low_ladder:
-    .long 0x001585d8, 0x00108d59, 0x001309d9, 0x001409d9, 0x001585dc
-    .long 0x001409dc, 0x0010915c, 0x001209df, 0x001409df, 0x00159959
-    .equ AGC_HIGH_STEPS, 5
-    .equ AGC_HIGH_START, 2
 agc_high_ladder:
-    .long 0x001d8a5f, 0x001a09f2, 0x001c897a, 0x001909fa, 0x001d9a5f
+    .long 0x001c00ff, 0x001c01ff, 0x001c097f, 0x001c10ff, 0x001c917f
+    .long 0x001c91ff, 0x001c97ff
 /* 32 ブロックごとの振幅の積算に対する閾値 (下限, 上限)。各ブロックから 64 語 (256 標本) の絶対値を足す。
    ガウス雑音に近い信号では、平均絶対値 14 と 32 が複素 RMS の約 25 と 57 に当たる。
    下限を平均絶対値 11 (RMS 約 19) にすると、弱いチャンネルが RMS 20 前後で止まり、MER が参照より 1.5 から 2 dB
@@ -2197,6 +2214,108 @@ agc_apply:
     mov r0, 0x852000
     st.di r1, [r0]
 agc_return:
+    j_s [blink]
+
+/* 直流の補正。r16 のブロックから AGC と同じ 64 語を取り、I と Q の和を DC_BLOCKS ブロック分ためる。
+   平均の絶対値が 3 以上なら、0x85201c の I (ビット 0〜9) と Q (ビット 13〜22) の補正値を、
+   平均 / 8 (1〜4 に制限) だけ平均を打ち消す向きへ動かす。補正値 1 あたり、I は約 4.4、Q は約 3.3 動いた
+   (ベースバンドの利得が既定のとき) */
+    .equ DC_BLOCKS, 16
+dc_update:
+    mov r2, dc_state
+    ld r0, [r2, 0]
+    cmp r0, 0
+    beq dc_return
+    mov r0, r16
+    mov r1, 64
+    ld r6, [r2, 4]
+    ld r7, [r2, 8]
+dc_measure:
+    ld.ab r4, [r0, 228]
+    sexb r5, r4
+    add r6, r6, r5
+    asr r5, r4, 8
+    sexb r5, r5
+    add r6, r6, r5
+    asr r5, r4, 16
+    sexb r5, r5
+    add r7, r7, r5
+    asr r5, r4, 24
+    add r7, r7, r5
+    sub.f r1, r1, 1
+    bne dc_measure
+    st r6, [r2, 4]
+    st r7, [r2, 8]
+    ld r0, [r2, 12]
+    add r0, r0, 1
+    st r0, [r2, 12]
+    cmp r0, DC_BLOCKS
+    blo dc_return
+    mov r0, 0
+    st r0, [r2, 4]
+    st r0, [r2, 8]
+    st r0, [r2, 12]
+    mov r0, 0x85201c
+    ld.di r3, [r0]
+    /* I: 16 ブロック × 128 標本 = 2048 標本。|平均| >= 3 は |和| >= 6144、平均 / 8 は 和 / 16384 */
+    abs r5, r6
+    mov r1, 6144
+    cmp r5, r1
+    blo dc_q
+    lsr r5, r5, 14
+    brne r5, 0, dc_i_cap
+    mov r5, 1
+dc_i_cap:
+    cmp r5, 4
+    bls dc_i_apply
+    mov r5, 4
+dc_i_apply:
+    and r4, r3, 0x3ff
+    brlt r6, 0, dc_i_up
+    sub.f r4, r4, r5
+    bpl dc_i_store
+    mov r4, 0
+    b dc_i_store
+dc_i_up:
+    add r4, r4, r5
+    cmp r4, 1023
+    bls dc_i_store
+    mov r4, 1023
+dc_i_store:
+    bic r3, r3, 0x3ff
+    or r3, r3, r4
+dc_q:
+    abs r5, r7
+    mov r1, 6144
+    cmp r5, r1
+    blo dc_store
+    lsr r5, r5, 14
+    brne r5, 0, dc_q_cap
+    mov r5, 1
+dc_q_cap:
+    cmp r5, 4
+    bls dc_q_apply
+    mov r5, 4
+dc_q_apply:
+    lsr r4, r3, 13
+    and r4, r4, 0x3ff
+    brlt r7, 0, dc_q_up
+    sub.f r4, r4, r5
+    bpl dc_q_store
+    mov r4, 0
+    b dc_q_store
+dc_q_up:
+    add r4, r4, r5
+    cmp r4, 1023
+    bls dc_q_store
+    mov r4, 1023
+dc_q_store:
+    bic r3, r3, 0x7fe000
+    asl r4, r4, 13
+    or r3, r3, r4
+dc_store:
+    st.di r3, [r0]
+dc_return:
     j_s [blink]
 
 

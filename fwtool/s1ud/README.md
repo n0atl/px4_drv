@@ -69,6 +69,15 @@ in `winusb/tools/package_siano.py`; update that pin after rebuilding any
 intentional firmware change. The release uses this source-built image,
 not an external J.83B firmware.
 
+This tree changes three things from the upstream image, all measured on one
+PX-S1UD on a Japanese CATV line (see `winusb/docs/px-s1ud.md`):
+
+- an I/Q DC servo on register `0x85201c`;
+- below 360 MHz, the UHF input (`0x852000` bit 19) with `0x852040` bit 6 set
+  and bit 7 clear, because the upstream VHF input carried no signal on this unit;
+- one AGC gain ladder for both bands, ordered by measured amplitude at 309 MHz
+  and 405 MHz.
+
 This firmware remains experimental. The DriverHost test below received
 138.750 MHz for 60 seconds with continuity errors. The standalone USB
 capture test ran for 30 minutes; it does not verify long-duration TS
