@@ -1214,6 +1214,10 @@ int PxMltDevice::PxMltReceiver::ReadStat(px4::command::StatType type, std::int32
 				ret = cxd2856er_read_error_rate_isdbs(&cxd2856er_, &error_rate_);
 				break;
 
+			case px4::SystemType::ISDB_C:
+				ret = cxd2856er_read_error_rate_isdbc(&cxd2856er_, &error_rate_);
+				break;
+
 			default:
 				ret = -EINVAL;
 				break;

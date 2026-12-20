@@ -1719,3 +1719,99 @@ unfreeze:
 
 	return 0;
 }
+
+int cxd2856er_read_error_rate_isdbc(struct cxd2856er_demod *demod,
+				    struct cxd2856er_error_rate *rate)
+{
+	int ret, unfreeze_ret;
+	u8 qam_status, ts_status, period = 0;
+	u8 ber[3] = { 0 }, packet_error[3] = { 0 };
+	u32 bit_error, per_error;
+	unsigned int exp, ber_exp, per_exp;
+
+	cxd2856er_clear_error_rate(rate);
+
+	/* BER、パケット誤り数、測定周期を同じ周期の値として読むため、モニタ値を凍結する。 */
+	ret = cxd2856er_write_slvt_reg(demod, 0x01, 0x01);
+	if (ret)
+		return ret;
+
+	ret = cxd2856er_write_slvt_reg(demod, 0x00, 0x40);
+	if (ret)
+		goto unfreeze;
+
+	/*
+	 * 0x88 bit0: QAM 同期、0x10 bit5: TS ロック。
+	 * cxd2856er_is_ts_locked_isdbc() と同じ判定で、未同期時の計数は返さない。
+	 */
+	ret = cxd2856er_read_slvt_reg(demod, 0x88, &qam_status);
+	if (ret)
+		goto unfreeze;
+
+	ret = cxd2856er_read_slvt_reg(demod, 0x10, &ts_status);
+	if (ret)
+		goto unfreeze;
+
+	if (!(qam_status & 0x01) || !(ts_status & 0x20)) {
+		ret = -EAGAIN;
+		goto unfreeze;
+	}
+
+	/*
+	 * 以下は DVB-C (J.83 Annex A/C) のモニタで、Linux の cxd2841er.c の
+	 * cxd2841er_read_ber_c() / cxd2841er_read_packet_errors_c() と同じ位置を読む。
+	 * 0x60[4:0]: 測定周期 (2^n パケット)
+	 * 0x62 bit7: BER 有効、0x62[5:0]-0x64: RS 復号前の誤りビット数
+	 * 0xea-0xeb: RS 復号後の誤りパケット数、0xec bit0: 有効
+	 */
+	ret = cxd2856er_read_slvt_reg(demod, 0x60, &period);
+	if (ret)
+		goto unfreeze;
+
+	ret = cxd2856er_read_slvt_regs(demod, 0x62, ber, sizeof(ber));
+	if (ret)
+		goto unfreeze;
+
+	ret = cxd2856er_read_slvt_regs(demod, 0xea, packet_error,
+				       sizeof(packet_error));
+
+unfreeze:
+	unfreeze_ret = cxd2856er_write_slvt_reg(demod, 0x01, 0x00);
+	if (!ret)
+		ret = unfreeze_ret;
+	if (ret)
+		return ret;
+
+	exp = period & 0x1f;
+
+	/*
+	 * cxd2856er_scaled_ratio() は (div - 1) * mul2 が 32bit に収まる必要がある。
+	 * 周期が BER で 2^15、PER で 2^20 パケットを超える場合は、誤り数と
+	 * パケット数を同じだけ右シフトして比を保つ (誤り数の下位の端数だけが失われる)。
+	 */
+	ber_exp = (exp > 15) ? 15 : exp;
+	per_exp = (exp > 20) ? 20 : exp;
+
+	if (ber[0] & 0x80) {
+		bit_error = ((ber[0] & 0x3f) << 16) | (ber[1] << 8) | ber[2];
+
+		/* 誤りビット数が測定ビット数を超える値は無効として扱う (cxd2841er.c と同じ)。 */
+		if (exp > 11 || bit_error <= (1u << exp) * 204 * 8)
+			/* BER x 1e7 = bit_error * 1e7 / (2^exp * 204 * 8) */
+			rate->ber[0] = cxd2856er_scaled_ratio(bit_error >> (exp - ber_exp),
+							      250, 1250,
+							      (1u << ber_exp) * 51);
+	}
+
+	if (packet_error[2] & 0x01) {
+		per_error = (packet_error[0] << 8) | packet_error[1];
+
+		/* PER x 1e6 = packet_error * 1e6 / 2^exp */
+		if (exp >= 16 || per_error <= (1u << exp))
+			rate->per[0] = cxd2856er_scaled_ratio(per_error >> (exp - per_exp),
+							      1000, 1000,
+							      1u << per_exp);
+	}
+
+	return 0;
+}

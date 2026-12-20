@@ -78,6 +78,7 @@ struct cxd2856er_error_rate {
 	/*
 	 * ISDB-T は A/B/C 階層、ISDB-S は [0] が高階層、[1] が低階層を示す。
 	 * ISDB-S の [2] は常に CXD2856ER_ERROR_RATE_INVALID。
+	 * ISDB-C は TS が 1 つなので [0] だけを使い、[1] と [2] は常に無効。
 	 */
 	u32 ber[3];	/* 内符号復号後、RS 復号前の BER x 1e7 */
 	u32 per[3];	/* RS 復号後のパケット誤り率 x 1e6 */
@@ -185,6 +186,8 @@ int cxd2856er_read_cnr_raw_isdbc(struct cxd2856er_demod *demod, u16 *value);
 int cxd2856er_read_error_rate_isdbt(struct cxd2856er_demod *demod,
 				    struct cxd2856er_error_rate *rate);
 int cxd2856er_read_error_rate_isdbs(struct cxd2856er_demod *demod,
+				    struct cxd2856er_error_rate *rate);
+int cxd2856er_read_error_rate_isdbc(struct cxd2856er_demod *demod,
 				    struct cxd2856er_error_rate *rate);
 #ifdef __cplusplus
 }

@@ -41,6 +41,7 @@ struct Px4SignalStats {
 	uint32_t system;	// PX4_SIGNAL_SYSTEM_*
 	int32_t cnr;		// C/N [dB] x 1000
 	// ISDB-T は [0]-[2] が A/B/C 階層、ISDB-S は [0] が高階層、[1] が低階層。
+	// ISDB-C は [0] だけ。
 	int32_t ber[3];		// RS 復号前の BER x 1e7
 	int32_t per[3];		// RS 復号後のパケット誤り率 x 1e6
 	// ビタビ復号前の BER x 1e7。ISDB-T のみで、階層の区別はない。
