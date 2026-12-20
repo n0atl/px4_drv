@@ -110,6 +110,17 @@ helper と firmware は配布物に含まれないため、自分でビルドし
 ISDB-C は、ChSet の変調の指定がない場合、ほかの機種と同じく 64QAM、256QAM の順に試します。
 TSMF の TS の選別は DriverHost の共通の処理で行うため、PX-MLT と同じ ChSet の書式（TSMF の TS 番号を含む）が使えます。
 
+ChSet は PX-S1UD 用の `BonDriver_PX-S1UD-C.ChSet.txt` を使います。PX-MLT 向けの `BonDriver_PX4-C.ChSet.txt` と同じ
+CATV・UHF・VHF の 113 チャンネルで、次の 2 点だけが違います。
+
+- 周波数補正を 0 にしています。`BonDriver_PX4-C.ChSet.txt` の補正値（−200〜−925 kHz）は PX-MLT の局部発振のずれに合わせた値で、
+  PX-S1UD では補正なしで受信できました。
+- 変調方式を 64QAM に固定しています。PX-S1UD は 256QAM をほとんど受信できず、自動にすると受信できないチャンネルごとに
+  256QAM も試すため、スキャンが遅くなります。
+
+TSMF の TS を選び出す指定はしていないため、TSMF の多重のまま出力します。TSMF の中に TS が 1 つだけの搬送波と、TSMF でない搬送波は
+そのまま視聴できます。TS が複数ある搬送波は、第 8 項目に TSMF の TS 番号を書いた行を足してください。
+
 ### firmware の移植元からの変更
 
 この版の firmware は、移植元から次の点を変えています。移植元の値のままでは、手元の PX-S1UD で CATV を受信できなかったためです。

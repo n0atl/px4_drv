@@ -25,6 +25,8 @@ def stage(dist):
             (binaries / "WinSCard.dll", "WinSCard.dll"),
             (WINUSB / "pkg/BonDriver_PX4/BonDriver_PX-S1UD.ini", "BonDriver_PX-S1UD.ini"),
             (WINUSB / "pkg/BonDriver_PX4/BonDriver_PX4-T.ChSet.txt", "BonDriver_PX4-T.ChSet.txt"),
+            # ISDB-C (実験的) は既定で無効だが、INI のコメントの手順で有効にしたときに使う ChSet も置く
+            (WINUSB / "pkg/BonDriver_PX4/BonDriver_PX-S1UD-C.ChSet.txt", "BonDriver_PX-S1UD-C.ChSet.txt"),
             (WINUSB / "pkg/DriverHost_PX4/DriverHost_PX4.ini", "DriverHost_PX4.ini"),
             (WINUSB.parent / "LICENSE", "LICENSE"),
         ):
