@@ -1461,7 +1461,7 @@ int cxd2856er_read_cnr_raw_isdbs(struct cxd2856er_demod *demod, u16 *value)
 		return ret;
 
 	if (tmp[0] & 0x01)
-		*value = ((tmp[1] << 8) & 0x1f) | tmp[2];
+		*value = ((tmp[1] & 0x1f) << 8) | tmp[2];
 	else
 		*value = 0x5af;
 
