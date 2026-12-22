@@ -2,7 +2,9 @@
 
 対象は PLEX PX-S1UD（USB ID `3275:0080`）、地上デジタル放送の1チューナーです。
 DriverHost_PX4 が WinUSB で Siano のチップを直接制御するため、libusb の DLL や sianod は不要です。
-この版で受信できるのは ISDB-T（地上デジタル）だけで、Linux カーネル版は対象外です。
+地上デジタル（ISDB-T）は、チップで復調して受信します。
+J.83B と ISDB-C は、PC 側で復調する実験的な対応です（[J.83B と ISDB-C（実験的）](#j83b-と-isdb-c実験的)）。
+Linux カーネル版は対象外です。
 
 この対応は nanamitm 氏の px4_drv フォーク（`siano/` 一式、`pxbcud/plain_framer.hpp`、`rtlsdr/protocol.hpp` など）を
 移植したものです。Siano の制御は [siano-userland](https://github.com/Khronos31/siano-userland/tree/2f32c2a34665d6ccca39c9362eb786be78351347)

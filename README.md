@@ -11,6 +11,11 @@ PLEX 社の [Webサイト](http://plex-net.co.jp) にて配布されている公
 ### 変更点 (WinUSB 版)
 
 - Sony torne CECH-ZD1J に対応（WinUSB版のみ）。復調と内蔵カードリーダーの制御を `DriverHost_PX4.exe` に統合。詳細と未確認事項は[統合手順](winusb/docs/cech-zd1j-integration.md)を参照。
+- PLEX PX-S1UD に対応（WinUSB 版のみ）。地上デジタルは PX-S1UD のチップ（Siano）で復調するため、ほかの機種と同じように使える。
+  - J.83B と ISDB-C（CATV のトランスモジュレーション、64QAM）は実験的な対応。チップがこれらの復調に対応していないため、チップから受け取った信号を PC 側の helper で復調する。
+  - 受信性能は PX-MLT 系より劣り、256QAM（BS4K など）は受信できない。利用には、自分でビルドした firmware と helper の配置が必要。
+  - 詳細は [PX-S1UD の WinUSB／BonDriver 対応](winusb/docs/px-s1ud.md)を参照。
+- PX-S1UD と torne でも、`DriverHost_PX4.ini` の `DiscardNullPackets` で、最終の出力から null パケット（PID 0x1FFF）を除けるように。配布用の INI では有効。
 
 動作確認は Windows 10 / Windows 11 (x64) で行っています。
 
@@ -79,11 +84,12 @@ certutil.exe -addstore TrustedPublisher ".\px4_drv_winusb.cer"
 - DTV03A-1TU: `BonDriver_ISDBT2071`
 - PX-M1UR: `BonDriver_PX-M1UR`
 - PX-S1UR: `BonDriver_PX-S1UR`
+- PLEX PX-S1UD: `BonDriver_PX-S1UD`
 - Sony torne CECH-ZD1J: `BonDriver_Torne`
 
 お使いの PC に合うビット数のフォルダの中のファイルを**すべて**選択し、TVTest や EDCB などのソフトウェアが指定する BonDriver の配置フォルダにコピーします。  
 BonDriver と同じフォルダに `DriverHost_PX4.exe` と `DriverHost_PX4.ini` があることを確認してください。
-torne 以外の機種では、同梱の `it930x-firmware.bin` も必要です。torne はホスト内に制御処理を組み込んでいるため、別途 `TorneFrontend.exe` を配置する必要はありません。
+torne と PX-S1UD 以外の機種では、同梱の `it930x-firmware.bin` も必要です。torne はホスト内に制御処理を組み込んでいるため、別途 `TorneFrontend.exe` を配置する必要はありません。
 
 ビット数は TVTest や EDCB など、利用するアプリケーションのビット数に合わせてください。
 ビルドした `dist` 全体を配布する場合は、共通のライセンス文書がある `licenses` フォルダも含めてください。
