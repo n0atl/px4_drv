@@ -36,3 +36,5 @@ BEGIN
 END
 
 ICON1	ICON	"icon.ico"
+
+IDR_SIANO_ISDBT_FIRMWARE	RCDATA	"../../pkg/DriverHost_PX4/firmware/isdbt_rio.inp"

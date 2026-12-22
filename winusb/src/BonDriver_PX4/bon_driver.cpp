@@ -262,6 +262,31 @@ bool BonDriver::Init()
 				chset_.Merge(chset_c);
 		}
 
+		if ((systems_ & px4::SystemType::J83B) == px4::SystemType::J83B) {
+			px4::ChannelSet chset_j;
+			bool result;
+
+			try {
+				std::wstring chset_path = configs_.Get(L"BonDriver.J.83B").Get(L"ChSetPath");
+				WCHAR path[MAX_PATH];
+
+				if (PathIsRelativeW(chset_path.c_str()) && PathCanonicalizeW(path, (dir_path + chset_path).c_str()))
+					chset_path = path;
+
+				result = chset_j.Load(chset_path, px4::SystemType::J83B);
+			} catch (const std::out_of_range&) {
+				result = false;
+			}
+
+			if (!result) {
+				chset_j.Clear();
+				result = chset_j.Load(dir_path + L"BonDriver_PX4-J83B.ChSet.txt", px4::SystemType::J83B);
+			}
+
+			if (result)
+				chset_.Merge(chset_j);
+		}
+
 		receivers_.Load(configs_);
 
 		quit_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -653,6 +678,11 @@ const BOOL BonDriver::SetChannel(const DWORD dwSpace, const DWORD dwChannel)
 		}
 
 		num_param = channel.is_tsmf ? (channel.tsmf_output_tlv ? 7 : 6) : 3;
+		break;
+
+	case px4::SystemType::J83B:
+		// J.83 Annex B は ChSet に中心周波数 (kHz) を書く。変調と帯域は受信機側で固定のため、パラメーターは送らない
+		real_freq = channel.freq_khz;
 		break;
 
 	default:

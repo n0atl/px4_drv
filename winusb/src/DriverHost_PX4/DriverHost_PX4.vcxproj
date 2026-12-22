@@ -282,6 +282,19 @@
     <ClCompile Include="px4_device.cpp" />
     <ClCompile Include="pxmlt_device.cpp" />
     <ClCompile Include="receiver_base.cpp" />
+    <ClCompile Include="siano\device.cpp">
+      <ObjectFileName>$(IntDir)siano_device.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="siano\frontend.cpp">
+      <ObjectFileName>$(IntDir)siano_frontend.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="siano\iq_helper.cpp">
+      <ObjectFileName>$(IntDir)siano_iq_helper.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="siano\protocol.c" />
+    <ClCompile Include="siano\session.cpp">
+      <ObjectFileName>$(IntDir)siano_session.obj</ObjectFileName>
+    </ClCompile>
     <ClCompile Include="receiver_manager.cpp" />
     <ClCompile Include="ringbuffer.cpp" />
     <ClCompile Include="server_base.cpp" />
@@ -290,6 +303,20 @@
     <ClCompile Include="notify_icon.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="stream_overflow.hpp" />
+    <ClInclude Include="winusb_io.hpp" />
+    <ClInclude Include="siano\device.hpp" />
+    <ClInclude Include="siano\capture_gate.hpp" />
+    <ClInclude Include="siano\firmware_path.hpp" />
+    <ClInclude Include="siano\frontend.hpp" />
+    <ClInclude Include="siano\iq_helper.hpp" />
+    <ClInclude Include="siano\iq_helper_output.hpp" />
+    <ClInclude Include="siano\session.hpp" />
+    <ClInclude Include="siano\protocol.h" />
+    <ClInclude Include="rtlsdr\protocol.hpp" />
+    <ClInclude Include="pxbcud\plain_framer.hpp" />
+    <ClInclude Include="..\common\ts_diagnostic_log.hpp" />
+    <ClInclude Include="..\common\ts_continuity.hpp" />
     <ClInclude Include="..\..\..\driver\cxd2856er.h" />
     <ClInclude Include="..\..\..\driver\cxd2858er.h" />
     <ClInclude Include="..\..\..\driver\i2c_comm.h" />

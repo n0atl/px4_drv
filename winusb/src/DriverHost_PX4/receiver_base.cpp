@@ -280,6 +280,8 @@ ReceiverBase::StreamBuffer::StreamBuffer()
 	tsmf_output_tlv_(false),
 	tsmf_logged_header_(false),
 	tsmf_logged_tlv_type_mismatch_(false),
+	tsmf_header_seen_(false),
+	tsmf_passthrough_(false),
 	tsmf_relative_stream_(0),
 	tsmf_slot_offset_(0),
 	tsmf_slot_(-1),
@@ -331,6 +333,8 @@ void ReceiverBase::StreamBuffer::Start() noexcept
 		tsmf_slot_ = -1;
 		tsmf_logged_header_ = false;
 		tsmf_logged_tlv_type_mismatch_ = false;
+		tsmf_header_seen_ = false;
+		tsmf_passthrough_ = false;
 		tsmf_tlv_size_ = 0;
 		tsmf_tlv_start_next_ = false;
 		tsmf_tlv_output_count_ = 0;
@@ -382,6 +386,8 @@ void ReceiverBase::StreamBuffer::SetTsmfRelativeStream(bool enabled, std::uint8_
 	tsmf_slot_ = -1;
 	tsmf_logged_header_ = false;
 	tsmf_logged_tlv_type_mismatch_ = false;
+	tsmf_header_seen_ = false;
+	tsmf_passthrough_ = false;
 	tsmf_stream_enabled_.fill(0);
 	tsmf_stream_type_.fill(0xff);
 	tsmf_slot_stream_.fill(0);
@@ -573,6 +579,13 @@ bool ReceiverBase::StreamBuffer::TsmfParseHeader(const std::uint8_t *packet) noe
 
 	tsmf_slot_ = 0;
 	tsmf_header_packets_++;
+	tsmf_header_seen_ = true;
+	if (tsmf_passthrough_) {
+		/* そのまま出力していた搬送波で TSMF が始まったときは、選び出しへ戻る */
+		msg_info("TSMF header appeared; leaving pass-through for relative stream=%u\n",
+			static_cast<unsigned int>(tsmf_relative_stream_));
+		tsmf_passthrough_ = false;
+	}
 	if (!tsmf_logged_header_) {
 		std::uint16_t enabled_mask = 0;
 		char slot_map[53];
@@ -662,6 +675,20 @@ bool ReceiverBase::StreamBuffer::TsmfSelectPacket(const std::uint8_t *packet) no
 {
 	if (TsmfParseHeader(packet))
 		return false;
+
+	/* TS 番号 0 の選局で TSMF のヘッダが来ない搬送波は、TSMF でない搬送波とみなしてそのまま出力する。
+	 * 1 つの ChSet の行 (TS 番号 0) で、TSMF の搬送波からは TS を選び出して TSMF の空きスロットの
+	 * null パケットを出さず、TSMF でない搬送波もそのまま受信できるようにするため。
+	 * TS 番号 1 以降と生 TLV の出力は TSMF の搬送波にしかないため、従来どおり何も出力しない */
+	if (tsmf_passthrough_)
+		return true;
+	if (!tsmf_header_seen_ && tsmf_relative_stream_ == 0 && !tsmf_output_tlv_ &&
+		tsmf_input_packets_ > TSMF_PASSTHROUGH_PACKETS) {
+		msg_info("TSMF header not found in %llu packets; passing the stream through (relative stream=0)\n",
+			static_cast<unsigned long long>(TSMF_PASSTHROUGH_PACKETS));
+		tsmf_passthrough_ = true;
+		return true;
+	}
 
 	if (packet[0] != 0x47 || tsmf_slot_ < 0 || tsmf_slot_ >= 52) {
 		tsmf_slot_ = -1;

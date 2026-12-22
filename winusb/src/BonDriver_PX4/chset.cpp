@@ -96,6 +96,33 @@ bool ChannelSet::Load(const std::wstring &path, px4::SystemType system) noexcept
 			Split(&tmp_head, &tmp_tail, '\t');
 			ch_id = px4::util::atoui32(tmp_head);
 
+			if (system == px4::SystemType::J83B) {
+				// J.83 Annex B は地域によって 6.5MHz 刻みからずれた周波数で送られるため、番号から計算せずに
+				// 4 列目へ中心周波数 (kHz) を書く。範囲は VHF 1ch から UHF 62ch までの帯域で、それ以降の列は持たない。
+				// 列の不足・範囲外・余分な列の行は、誤った周波数で選局しないよう読み込まない
+				const bool has_freq = tmp_tail != nullptr;
+				std::uint32_t freq = 0;
+
+				if (has_freq) {
+					Split(&tmp_head, &tmp_tail, '\t');
+					freq = px4::util::atoui32(tmp_head);
+				}
+
+				if (!has_freq || tmp_tail || freq < 90000 || freq > 770000) {
+					if (strict_)
+						return false;
+					else
+						continue;
+				}
+
+				ch.freq_khz = freq;
+
+				if (!AddChannel(space_id, ch_id, ch))
+					return false;
+
+				continue;
+			}
+
 			// ptx_ch
 			Split(&tmp_head, &tmp_tail, '\t');
 			ch.ptx_ch = px4::util::atoui32(tmp_head);

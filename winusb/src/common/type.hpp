@@ -16,6 +16,8 @@ enum class SystemType : std::uint32_t {
 	// ISDB-C (ITU-T J.83 Annex C).  The PXMLT implementation keeps the
 	// demodulator register sequence separate from ISDB-T.
 	ISDB_C = 0x40,
+	// J.83 Annex B は ISDB-C と復調器の動作モードが異なり、TSMF も使わないため、独立した系統として扱う
+	J83B = 0x80,
 };
 
 constexpr SystemType operator&(SystemType left, SystemType right) noexcept

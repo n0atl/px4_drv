@@ -16,6 +16,8 @@ enum msg_mode {
 extern "C" {
 #endif
 void msg_set_mode(enum msg_mode new_mode);
+// ログの出力先がないときに、診断用の集計そのものを省くために参照する
+enum msg_mode msg_get_mode(void);
 bool msg_open_file(const wchar_t *path);
 void msg_close_file();
 int msg_printf(const char *format, ...);

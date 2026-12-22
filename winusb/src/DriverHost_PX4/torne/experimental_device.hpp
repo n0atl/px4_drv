@@ -43,6 +43,9 @@ private:
 	bool registered_ = false;
 	// 信号が無いと判断したチャンネルの再探索を省くか (SkipEmptyChannels)。
 	bool skip_empty_ = false;
+	// 最終の出力から null パケットを除くか (INI の DiscardNullPackets)。選局の直後に復調器が出す
+	// PID 0x1FFF の形式不正のパケットもここで除かれる
+	bool discard_null_ = false;
 	// TS用bulk INは複数の転送を常に投入し、受信スレッドの遅延中もbridgeのFIFOを空ける。
 	unsigned int usb_transfer_size_ = 6144, usb_transfer_count_ = 16;
 };

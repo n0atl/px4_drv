@@ -185,6 +185,95 @@ bool RunCase(bool continuation_after_184, unsigned int seed)
 	return ok && pk.pointer184 > 0;
 }
 
+/* 普通の TS パケット (PID は pid、連続カウンタは k) */
+std::vector<std::uint8_t> MakeTs(std::uint16_t pid, std::size_t k)
+{
+	std::vector<std::uint8_t> p(188, 0x00);
+	p[0] = 0x47; p[1] = static_cast<std::uint8_t>(pid >> 8); p[2] = static_cast<std::uint8_t>(pid);
+	p[3] = static_cast<std::uint8_t>(0x10 | (k & 0x0f));
+	p[4] = static_cast<std::uint8_t>(k);
+	return p;
+}
+
+/* TS 番号 stream で選び出しを有効にした StreamBuffer へ packets を順に書き、出力されたパケットを返す */
+std::vector<std::vector<std::uint8_t>> Collect(std::uint8_t stream, const std::vector<std::vector<std::uint8_t>> &packets)
+{
+	px4::ReceiverBase::StreamBuffer sb;
+	sb.Alloc(16 * 1024 * 1024);
+	sb.SetThresholdSize(1);
+	sb.Start();
+	sb.SetTsmfRelativeStream(true, stream, 0, false);
+	for (const auto &p : packets) {
+		std::size_t sz = 188;
+		sb.Write(p.data(), sz);
+	}
+	sb.NotifyWrite();
+	std::vector<std::uint8_t> out;
+	std::thread reader([&] {
+		sb.HandleRead(1 << 20, [&](const void *buf, std::size_t size) {
+			const auto *b = static_cast<const std::uint8_t *>(buf);
+			out.insert(out.end(), b, b + size);
+			return true;
+		});
+	});
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	sb.StopRequest();
+	reader.join();
+	sb.Stop();
+	std::vector<std::vector<std::uint8_t>> result;
+	for (std::size_t i = 0; i + 188 <= out.size(); i += 188)
+		result.emplace_back(out.begin() + i, out.begin() + i + 188);
+	return result;
+}
+
+/* TSMF でない搬送波を TS 番号 0 で選局すると、ヘッダを待つ区間の後はそのまま出力する。
+ * TS 番号 1 では従来どおり何も出力しない。TSMF の搬送波では素通しにならず、空きスロットの null を出さない */
+bool RunPassThroughCases()
+{
+	bool ok = true;
+	const std::size_t wait = 53 * 8;
+	std::vector<std::vector<std::uint8_t>> plain;
+	for (std::size_t k = 0; k < 2000; k++)
+		plain.push_back(MakeTs(0x100, k));
+	auto out = Collect(0, plain);
+	bool pass = out.size() == plain.size() - wait && !out.empty() && out.front() == plain[wait] && out.back() == plain.back();
+	std::printf("%s: plain carrier, TS 0 passes through after %zu packets (got %zu)\n", pass ? "PASS" : "FAIL", wait, out.size());
+	ok &= pass;
+	out = Collect(1, plain);
+	pass = out.empty();
+	std::printf("%s: plain carrier, TS 1 outputs nothing (got %zu)\n", pass ? "PASS" : "FAIL", out.size());
+	ok &= pass;
+
+	/* 相対ストリーム 1 にスロット 0〜25、残りを空き (null) にした TSMF */
+	auto header = MakeHeader();
+	for (int i = 73; i < 99; i++)
+		header[i] = i < 86 ? 0x11 : 0x00;
+	const std::uint32_t crc = Crc32(&header[4], 180);
+	for (int i = 0; i < 4; i++)
+		header[184 + i] = static_cast<std::uint8_t>(crc >> (24 - 8 * i));
+	std::vector<std::vector<std::uint8_t>> tsmf;
+	std::size_t selected = 0;
+	for (int frame = 0; frame < 40; frame++) {
+		tsmf.push_back(header);
+		for (int slot = 0; slot < 52; slot++) {
+			if (slot < 26) {
+				tsmf.push_back(MakeTs(0x200, selected++));
+			} else {
+				tsmf.push_back(MakeTs(0x1fff, 0));
+			}
+		}
+	}
+	out = Collect(0, tsmf);
+	bool no_null = true;
+	for (const auto &p : out)
+		no_null &= ((p[1] & 0x1f) << 8 | p[2]) == 0x200;
+	pass = out.size() == selected && no_null;
+	std::printf("%s: TSMF carrier, TS 0 is selected without pass-through (got %zu of %zu, no null=%d)\n",
+		pass ? "PASS" : "FAIL", out.size(), selected, no_null ? 1 : 0);
+	ok &= pass;
+	return ok;
+}
+
 } // namespace
 
 int main()
@@ -192,5 +281,6 @@ int main()
 	bool ok = true;
 	ok &= RunCase(false, 1);
 	ok &= RunCase(true, 2);
+	ok &= RunPassThroughCases();
 	return ok ? 0 : 1;
 }

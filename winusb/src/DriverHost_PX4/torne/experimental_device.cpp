@@ -352,6 +352,7 @@ public:
 			if (!stream_buf_->Alloc(188u * 65536u)) { SleepFrontend(); session_.reset(); return -ENOMEM; }
 		} catch (...) { session_.reset(); return -ENOMEM; }
 		stream_buf_->SetThresholdSize(188u * 16u);
+		stream_buf_->SetDiscardNullPacketsOnOutput(parent_.discard_null_);
 		stream_buf_->Start();
 		capture_ = tuned_ = failed_ = false;
 		open_ = true;
@@ -571,7 +572,8 @@ private:
 					quality.Feed(output.data() + offset);
 					if (overflowed) { ++overflow_packets; continue; }
 					std::size_t count = 188;
-					if (!stream_buf_->Write(output.data() + offset, count) || count != 188) {
+					// null パケットを除いたときは書き込み量 0 で成功が返るため、失敗だけを満杯とみなす
+					if (!stream_buf_->Write(output.data() + offset, count)) {
 						// 利用側が読み出しを止めている間は書けない分を捨てて受信を続ける。
 						// 他のPX系と同じ扱いで、受信を止めると録画が復帰しなくなる。
 						overflowed = true;
@@ -643,6 +645,8 @@ int ExperimentalDevice::Init()
 	// trueで、信号が無いと判断したチャンネルは1回の探索で終える(速い)。既定のfalseは毎回最大3回探索する(遅い)。
 	// 判定は録画の選局にも働き、確認できた受信環境が限られるため、取りこぼしを避ける側を既定にする。
 	skip_empty_=px4::util::wtob(device_def_.configs.Get(L"SkipEmptyChannels",L"false"));
+	// 既定は除かない (配布用の INI では、ほかの機種と同じく true にしている)
+	discard_null_=px4::util::wtob(device_def_.configs.Get(L"DiscardNullPackets",L"false"));
 	// TS受信のUSB転送は他のPX系と同じUrbMaxPackets(1転送のTSパケット数)とMaxUrbs(同時投入数)で指定する。
 	// UrbMaxPacketsが無ければXferPacketsを使う。torneのbridgeには別の転送単位が無いため、どちらも1転送の長さになる。
 	// bulkの最大パケット長512の倍数でないと転送の途中で短いパケットとして完了するため、512の倍数へ切り下げる。
