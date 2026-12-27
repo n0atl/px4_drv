@@ -153,6 +153,12 @@ func TestNativePortTrace(t *testing.T) {
 				frequency = 93142857
 			}
 			run(0x11, frequency)
+			if mode == "nosignal" {
+				// 起動直後の選局では空きと判断しても再探索を省かないため、C++側の試験と同じく
+				// 2回目の選局も行い、再探索を省く側の経路も比べる。
+				chip.queues[1284] = []uint16{1, 0, 1}
+				run(0x11, 479142857)
+			}
 			run(0x13, 0)
 			run(0x12, 0)
 			run(0x14, 0)
